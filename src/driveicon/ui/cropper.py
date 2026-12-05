@@ -775,6 +775,13 @@ class ImageCropper(QWidget):
         if not self.has_image():
             return
         delta = event.angleDelta().y()
+        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        # Windows Qt 会把 Alt+垂直滚轮折成水平角增量（x=±120, y=0）。
+        if delta == 0:
+            delta = event.angleDelta().x()
+        if delta == 0:
+            pixel = event.pixelDelta()
+            delta = pixel.y() or pixel.x()
         if delta == 0:
             return
         factor = 1.1 if delta > 0 else 1 / 1.1
@@ -791,7 +798,6 @@ class ImageCropper(QWidget):
 
         ratio = new_zoom / self._zoom
         self._zoom = new_zoom
-        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
         if alt and not old_rect.isEmpty():
             # Alt+滚轮：保持光标下的原图点不动（PS 指哪缩哪）
             iw, ih = self._image.width(), self._image.height()

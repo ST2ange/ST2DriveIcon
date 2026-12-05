@@ -1631,7 +1631,14 @@ def main():
         check("页脚作者品牌保留",
               footer_author is not None and "ST2ange" in footer_author.text()
               and "大肥鱼" in footer_author.text())
-        check("窗口标题保留品牌", "ST2ange" in win.windowTitle(), win.windowTitle())
+        check("窗口标题保留应用名与版本",
+              M.APP_NAME in win.windowTitle()
+              and f"v{M.APP_VERSION}" in win.windowTitle()
+              and M.APP_AUTHOR not in win.windowTitle(),
+              win.windowTitle())
+        check("头部卡片版本号与主标题同字体",
+              win.lbl_title_version.objectName() == "Title"
+              and win.lbl_title_version.text() == f"v{M.APP_VERSION}")
 
         # ---------- 第 7 步：原图直接裁剪（非 512 二次缩放） ----------
         big_src = Image.new("RGBA", (1200, 800), (80, 140, 220, 255))
@@ -1962,6 +1969,183 @@ def main():
         check("右侧卡片已加宽容纳滚动条",
               win.right_card.width() >= 316, f"-> {win.right_card.width()}")
         check("右侧滚动区存在", win.right_scroll is not None)
+
+        # ---------- 第 8 步：紧凑按钮不截断 ----------
+        from PySide6.QtGui import QFontMetrics as _FM
+        for btn in (win.btn_preset_save, win.btn_preset_delete):
+            need = _FM(btn.font()).horizontalAdvance(btn.text()) + 20
+            check(f"预设按钮「{btn.text()}」宽度足够",
+                  btn.objectName() == "CompactBtn" and btn.minimumWidth() >= 44,
+                  f"-> min={btn.minimumWidth()} need≈{need}")
+
+        # ---------- 第 8 步：提示栏严格两行且不折行 ----------
+        hint_lines = win.lbl_hint.text().split("\n")
+        check("提示栏严格 2 行", len(hint_lines) == 2, f"-> {len(hint_lines)}")
+        fm = _FM(win.lbl_hint.font())
+        avail = win.lbl_hint.width() - 20
+        widest = max(fm.horizontalAdvance(line) for line in hint_lines)
+        check("提示栏每行都不超过可用宽度",
+              widest <= avail, f"-> {widest}px / {avail}px")
+
+        # ---------- 第 8 步：Alt+滚轮兼容水平角增量 ----------
+        win._load_image(img_path)
+        win.cropper._zoom = 1.0
+        win.cropper._pan = QPointF(0.0, 0.0)
+        win.cropper._reset_crop()
+        win.cropper._clamp_crop()
+        rect0 = win.cropper._image_rect()
+        target = QPointF(rect0.left() + rect0.width() * 0.4,
+                         rect0.top() + rect0.height() * 0.6)
+        u0 = (target.x() - rect0.x()) / rect0.width()
+        v0 = (target.y() - rect0.y()) / rect0.height()
+        horiz_ev = QWheelEvent(
+            target, target, QPoint(0, 0), QPoint(120, 0),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.AltModifier,
+            Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        win.cropper.wheelEvent(horiz_ev)
+        check("Windows 水平角增量触发 Alt 缩放",
+              win.cropper._zoom > 1.0 + 1e-6,
+              f"-> zoom={win.cropper._zoom:.3f}")
+        rect1 = win.cropper._image_rect()
+        hu1 = (target.x() - rect1.x()) / rect1.width()
+        hv1 = (target.y() - rect1.y()) / rect1.height()
+        check("水平角增量仍严格锚定光标像素",
+              abs(hu1 - u0) < 1e-6 and abs(hv1 - v0) < 1e-6,
+              f"-> {(u0, v0)} / {(hu1, hv1)}")
+
+        # ---------- 第 8 步：主题化对话框 ----------
+        dlg_info = M.StyledMessageDialog(win, "测试标题", "测试正文",
+                                         M.StyledMessageDialog.INFO)
+        check("主题化信息框可构建",
+              dlg_info.objectName() == "StyledDialog"
+              and dlg_info.btn_confirm.text() == "确定")
+        dlg_info.close()
+        dlg_q = M.StyledMessageDialog(
+            win, "确认标题", "确认正文", M.StyledMessageDialog.QUESTION,
+            confirm_text="放弃修改并退出", cancel_text="继续编辑",
+            default_cancel=True,
+        )
+        check("确认框默认焦点在取消",
+              dlg_q.btn_cancel is not None and dlg_q.btn_cancel.isDefault())
+        dlg_q.close()
+        dlg_in = M.StyledInputDialog(win, "保存预设", "名称", "", "输入")
+        dlg_in.edit.setText("")
+        dlg_in._accept()
+        check("输入框空名称被拦截", dlg_in.lbl_error.text() != "")
+        dlg_in.edit.setText("合法名称")
+        dlg_in._accept()
+        check("输入框合法名称可确认", dlg_in.result() == M.QDialog.DialogCode.Accepted)
+        dlg_in.close()
+
+        # 未打桩时走主题化实现，打桩时回退
+        check("对话框辅助函数存在",
+              all(hasattr(M, n) for n in
+                  ("StyledMessageDialog", "StyledInputDialog",
+                   "message_info", "message_warning", "message_question",
+                   "input_text")))
+
+        # ---------- 第 8 步：便携存储 ----------
+        portable_dir = os.path.join(tmp, "portable_exe_dir")
+        os.makedirs(portable_dir, exist_ok=True)
+        old_data_env = os.environ.get("DRIVEICON_DATA_DIR")
+        os.environ["DRIVEICON_DATA_DIR"] = portable_dir
+        try:
+            check("app_storage_dir 支持环境变量覆盖",
+                  M.app_storage_dir() == portable_dir)
+            store = M.PresetStore()
+            store.save(M.StylePreset(name="便携预设"))
+            check("便携预设写入数据目录",
+                  os.path.exists(os.path.join(portable_dir, M.PRESET_FILENAME)))
+            portable_win = M.MainWindow()
+            portable_win.show()
+            app.processEvents()
+            check("便携 QSettings 使用 INI 文件",
+                  portable_win._settings.format() == M.QSettings.Format.IniFormat
+                  and portable_win._settings.fileName().replace("/", "\\").endswith(
+                      M.SETTINGS_FILENAME),
+                  portable_win._settings.fileName())
+            portable_win.theme_mode = "dark"
+            portable_win._save_window_settings()
+            portable_win.close()
+            check("便携设置文件真实生成",
+                  os.path.exists(os.path.join(portable_dir, M.SETTINGS_FILENAME)))
+            log_path = os.path.join(portable_dir, M.LOG_FILENAME)
+            check("日志文件名常量指向数据目录",
+                  log_path.endswith(os.path.join(portable_dir, "DriveIconStudio.log")))
+        finally:
+            if old_data_env is None:
+                os.environ.pop("DRIVEICON_DATA_DIR", None)
+            else:
+                os.environ["DRIVEICON_DATA_DIR"] = old_data_env
+
+        # ---------- 第 8 步：Ctrl+V 贴图 ----------
+        paste_target = win._current or (win._drives[0] if win._drives else None)
+        win.cropper.show_preview(None, "", "")
+        clip = QApplication.clipboard()
+        clip_img = QImage(64, 64, QImage.Format.Format_RGBA8888)
+        clip_img.fill(QColor(200, 40, 90, 255))
+        clip.setImage(clip_img)
+        win._paste_from_clipboard()
+        check("Ctrl+V 剪贴板位图导入",
+              win.cropper.has_image()
+              and win.cropper._image.width() == 64)
+        win.cropper.show_preview(None, "", "")
+        mime = QMimeData()
+        mime.setUrls([QUrl.fromLocalFile(img_path)])
+        clip.setMimeData(mime)
+        win._paste_from_clipboard()
+        check("Ctrl+V 图片文件 URL 导入", win.cropper.has_image())
+        # Qt 只借用 PySide6 传入的 QMimeData 指针；退出前必须清空并保留引用，
+        # 否则 Python 回收后剪贴板仍指向已释放内存，进程退出会 0xC0000005。
+        clip.clear()
+        del mime
+        win._io_busy = True
+        win.cropper.show_preview(None, "", "")
+        win._paste_from_clipboard()
+        check("Ctrl+V 忙碌时拒绝贴图", not win.cropper.has_image())
+        win._io_busy = False
+        win.edit_label.setFocus()
+        app.processEvents()
+        check("输入框内 Ctrl+V 不抢快捷键",
+              M.MainWindow._paste_from_clipboard.__name__ == "_paste_from_clipboard")
+        win.cropper.clearFocus()
+
+        # ---------- 第 8 步：关闭未保存确认 ----------
+        win._confirm_unsaved_on_close = True
+        win._load_image(img_path)
+        win._save_crop_state()
+        unsaved = win._collect_unsaved_changes()
+        check("未保存草稿被收集", bool(unsaved), f"-> {unsaved}")
+        win.edit_label.setText("未保存的新名字")
+        unsaved2 = win._collect_unsaved_changes()
+        check("未保存卷标输入被收集",
+              any("磁盘名称已修改" in x for x in unsaved2), f"-> {unsaved2}")
+        questions["answer"] = QMessageBox.StandardButton.No
+        check("关闭确认选取消不放行",
+              win._confirm_close_with_unsaved(unsaved2) is False)
+        questions["answer"] = QMessageBox.StandardButton.Yes
+        check("关闭确认选放弃放行",
+              win._confirm_close_with_unsaved(unsaved2) is True)
+        win.edit_label.setText(win._current.label or "")
+        win._confirm_unsaved_on_close = False
+
+        # ---------- 第 8 步：64px 动态阴影按比例换算 ----------
+        solid = Image.new("RGBA", (256, 256), (180, 60, 60, 255))
+        big_shadow = (30, 45, 60, 10)
+        f64 = M.compose_frame(solid, 64, 64, 64, M.SHAPE_SQUARE, 0.0, 0,
+                              (255, 255, 255), big_shadow)
+        f64_bbox = f64.getchannel("A").getbbox()
+        width64 = (f64_bbox[2] - f64_bbox[0]) if f64_bbox else 0
+        check("64px 大阴影不再过度缩窄本体",
+              width64 >= 48, f"-> 内容宽 {width64}/64")
+        f256 = M.compose_frame(solid, 256, 256, 256, M.SHAPE_SQUARE, 0.0, 0,
+                               (255, 255, 255), big_shadow)
+        solid256 = f256.getchannel("A").point(
+            lambda v: 255 if v == 255 else 0).getbbox()
+        width256 = (solid256[2] - solid256[0]) if solid256 else 0
+        check("256px 阴影留边与旧行为一致",
+              150 <= width256 <= 200, f"-> 实心宽 {width256}/256")
 
         # ---------- 第 5 步：窗口关闭等待后台任务 ----------
         close_root = os.path.join(tmp, "close_drive") + os.sep

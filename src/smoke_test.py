@@ -495,7 +495,14 @@ def main():
     print("\n[32] 品牌信息")
     check("应用名含 ST2", "ST2" in M.APP_NAME, f"-> {M.APP_NAME}")
     check("顶部不再显示作者徽章", not hasattr(win, "lbl_badge"))
-    check("窗口标题含作者", "ST2ange" in win.windowTitle(), f"-> {win.windowTitle()}")
+    check("窗口标题含应用名与版本",
+          M.APP_NAME in win.windowTitle()
+          and f"v{M.APP_VERSION}" in win.windowTitle(),
+          f"-> {win.windowTitle()}")
+    check("窗口标题不含作者", M.APP_AUTHOR not in win.windowTitle())
+    check("头部卡片有同字体版本号",
+          win.lbl_title_version.objectName() == "Title"
+          and win.lbl_title_version.text() == f"v{M.APP_VERSION}")
     footer_author = next(
         (w for w in win.findChildren(M.QLabel) if w.objectName() == "FooterAuthor"),
         None,
@@ -507,7 +514,7 @@ def main():
     check("提示栏含 Alt", "Alt" in win.lbl_hint.text())
     check("提示栏含 Esc", "Esc" in win.lbl_hint.text())
     check("提示栏含 Alt+滚轮与右键平移",
-          "Alt+滚轮" in win.lbl_hint.text() and "右键拖" in win.lbl_hint.text())
+          "Alt+滚轮" in win.lbl_hint.text() and "右键平移" in win.lbl_hint.text())
 
     print("\n[33] 鼠标交互实测（走真实事件路径）")
     from PySide6.QtGui import QMouseEvent

@@ -198,6 +198,26 @@ def build_stylesheet(t: dict) -> str:
         color: {t['text_dim']};
         font-weight: 400;
     }}
+    QPushButton#CompactBtn {{
+        padding: 5px 10px;
+        min-width: 44px;
+    }}
+    QDialog#StyledDialog {{
+        background: {t['bg']};
+    }}
+    QLabel#DialogTitle {{
+        font-size: 15px;
+        font-weight: 600;
+        color: {t['text']};
+    }}
+    QLabel#DialogBody {{
+        color: {t['text_dim']};
+        font-size: 12px;
+    }}
+    QLabel#DialogError {{
+        color: {t['danger']};
+        font-size: 12px;
+    }}
     QPushButton#Segment {{
         background: transparent;
         border: 1px solid {t['border']};

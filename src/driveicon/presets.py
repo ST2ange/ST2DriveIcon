@@ -7,7 +7,10 @@ import os
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
 
-from .constants import DEFAULT_RADIUS_PERCENT, DEFAULT_STROKE, SHAPE_SQUARE
+from .constants import (
+    DEFAULT_RADIUS_PERCENT, DEFAULT_STROKE, PRESET_FILENAME,
+    SHAPE_SQUARE, app_storage_dir,
+)
 
 DEFAULT_PRESET_NAME = "默认标准"
 PRESET_ENV = "DRIVEICON_PRESET_PATH"
@@ -73,9 +76,7 @@ class PresetStore:
 
     def __init__(self, path: Optional[str] = None):
         self.path = path or os.environ.get(PRESET_ENV) or os.path.join(
-            os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
-            "DriveIconStudio",
-            "presets.json",
+            app_storage_dir(), PRESET_FILENAME
         )
         self._custom: List[StylePreset] = []
         self.load()

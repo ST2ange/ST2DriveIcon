@@ -63,10 +63,13 @@ def compose_frame(base: Image.Image, frame_w: int, frame_h: int, scale_ref: int,
     if use_shadow:
         margin = int(round(min(frame_w, frame_h) * SHADOW_MARGIN))
         margin = max(0, min(margin, min(frame_w, frame_h) // 3))
-        # 大距离/大模糊会超出 6% 边距；大图才需要动态放宽，避免小图标被挤得不可用。
+        # 大距离/大模糊会超出 6% 边距；按 scale_ref 比例换算，小尺寸不会过度缩窄本体。
         dist, _ang, _op, blur_px = shadow
-        if dynamic_shadow and min(frame_w, frame_h) >= 64 and (dist > 20 or blur_px > 12):
-            needed = int(round(dist + blur_px * 2.0 + 2))
+        scale = float(scale_ref) / 256.0
+        if dynamic_shadow and min(frame_w, frame_h) >= 64 and (
+            dist * scale > 20 or blur_px * scale > 12
+        ):
+            needed = int(round((dist + blur_px * 2.0 + 2) * scale))
             margin = max(margin, min(needed, min(frame_w, frame_h) // 3))
 
     aw = max(8, frame_w - margin * 2)

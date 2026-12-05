@@ -8,7 +8,6 @@ __author__ = "ST2ange | 大肥鱼"
 __copyright__ = "Copyright (c) 2026 ST2ange | 大肥鱼"
 __license__ = "MIT"
 __version__ = "2.13.0"
-
 APP_NAME = "ST2 の 磁盘个性化定制Tool"
 APP_VERSION = __version__
 APP_AUTHOR = "ST2ange | 大肥鱼"
@@ -70,6 +69,52 @@ def resource_path(name: str) -> str:
     if os.path.exists(candidate):
         return candidate
     return os.path.join(here, name)
+
+
+def _is_writable(folder: str) -> bool:
+    try:
+        os.makedirs(folder, exist_ok=True)
+        probe = os.path.join(folder, ".write_test")
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+def app_storage_dir() -> str:
+    """运行期数据目录：绿色便携优先，放不下才回退 %LOCALAPPDATA%。
+
+    1. 打包运行：EXE 所在目录（U 盘随身携带）。
+    2. 源码/测试：DRIVEICON_DATA_DIR 覆盖，默认用户本地数据目录。
+    3. 目标不可写时回退 %LOCALAPPDATA%\\DriveIconStudio。
+    """
+    override = os.environ.get("DRIVEICON_DATA_DIR")
+    if override:
+        return override
+    if getattr(sys, "frozen", False):
+        base = os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        base = os.path.join(
+            os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+            "DriveIconStudio",
+        )
+    if _is_writable(base):
+        return base
+    fallback = os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"),
+        "DriveIconStudio",
+    )
+    if fallback != base and _is_writable(fallback):
+        return fallback
+    return base
+
+
+DATA_DIR_ENV = "DRIVEICON_DATA_DIR"
+PRESET_FILENAME = "DriveIconStudio_presets.json"
+SETTINGS_FILENAME = "DriveIconStudio.ini"
+LOG_FILENAME = "DriveIconStudio.log"
 
 
 def app_icon() -> "QIcon":

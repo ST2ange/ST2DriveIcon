@@ -20,13 +20,16 @@ from driveicon.ui.theme import *
 from driveicon.ui.widgets import *
 from driveicon.ui.color_picker import *
 from driveicon.ui.cropper import *
+from driveicon.ui.dialogs import *
+from driveicon.ui.export_dialog import *
 from driveicon.ui.main_window import *
 
 def setup_logging() -> str:
-    """日志写到 %LOCALAPPDATA%\\DriveIconStudio\\app.log，并安装未捕获异常钩子。"""
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    folder = os.path.join(base, "DriveIconStudio")
-    log_path = os.path.join(folder, "app.log")
+    """日志写到 app_storage_dir()/DriveIconStudio.log，并安装未捕获异常钩子。"""
+    from driveicon.constants import LOG_FILENAME, app_storage_dir
+
+    folder = app_storage_dir()
+    log_path = os.path.join(folder, LOG_FILENAME)
     try:
         os.makedirs(folder, exist_ok=True)
         logging.basicConfig(
@@ -39,7 +42,8 @@ def setup_logging() -> str:
     def handle_exception(exc_type, exc, tb):
         logging.critical("uncaught exception", exc_info=(exc_type, exc, tb))
         try:
-            QMessageBox.critical(
+            from driveicon.ui.dialogs import message_critical
+            message_critical(
                 None, "程序出错",
                 f"{exc_type.__name__}: {exc}\n\n日志：{log_path or '不可用'}",
             )

@@ -20,6 +20,9 @@ from ..session import DriveDraft, DraftStateMap, SessionStore
 from ..policy import RiskLevel, assess_drive_policy
 from ..writer import IconWriter
 from ..presets import DEFAULT_PRESET_NAME, PresetStore, StylePreset
+from .dialogs import (
+    input_text, message_info, message_question, message_warning,
+)
 from .theme import *
 from .widgets import *
 from .color_picker import *
@@ -166,7 +169,7 @@ class MainWindow(QMainWindow):
         self._shadow_widgets: list = []
         self._stroke_widgets: list = []
 
-        self.setWindowTitle(f"{APP_NAME}  v{APP_VERSION}   ·   {APP_AUTHOR}")
+        self.setWindowTitle(f"{APP_NAME}  v{APP_VERSION}")
         icon = app_icon()
         if not icon.isNull():
             self.setWindowIcon(icon)
@@ -193,7 +196,13 @@ class MainWindow(QMainWindow):
         self._hotplug_timer.setInterval(350)
         self._hotplug_timer.timeout.connect(self._on_hotplug_refresh)
 
-        self._settings = QSettings("ST2ange", "DriveIconStudio")
+        self._settings = QSettings(
+            os.path.join(app_storage_dir(), SETTINGS_FILENAME),
+            QSettings.Format.IniFormat,
+        )
+        self._confirm_unsaved_on_close = (
+            os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+        )
 
         self._build_ui()
         self.setStyleSheet(build_stylesheet(self.theme))
@@ -296,6 +305,14 @@ class MainWindow(QMainWindow):
             pass
 
     def closeEvent(self, event):
+        if self._confirm_unsaved_on_close and not self._closing:
+            try:
+                unsaved = self._collect_unsaved_changes()
+            except Exception:
+                unsaved = []
+            if unsaved and not self._confirm_close_with_unsaved(unsaved):
+                event.ignore()
+                return
         self._closing = True
         self._preview_timer.stop()
         self._hotplug_timer.stop()
@@ -345,6 +362,9 @@ class MainWindow(QMainWindow):
         lbl_title = QLabel(APP_NAME)
         lbl_title.setObjectName("Title")
         title_row.addWidget(lbl_title)
+        self.lbl_title_version = QLabel(f"v{APP_VERSION}")
+        self.lbl_title_version.setObjectName("Title")
+        title_row.addWidget(self.lbl_title_version)
         title_row.addStretch(1)
         title_box.addLayout(title_row)
 
@@ -546,9 +566,8 @@ class MainWindow(QMainWindow):
         center_layout.addWidget(self.cropper, 1)
 
         self.lbl_hint = QLabel(
-            "拖角缩放　·　Alt 拖角 = 居中缩放　·　Ctrl 拖边 = 对边同步　·　"
-            "Shift 拖角 = 强制正方形　·　Alt+滚轮 = 指哪缩哪　·　右键拖 = 平移画布　·　"
-            "1 / 2 / 3 切形状　·　Enter 应用　·　Esc 取消"
+            "拖角 · Alt 居中 · Ctrl 对边 · Shift 正方 · 右键平移\n"
+            "Alt+滚轮准心·Ctrl+V贴图·1/2/3形状·Enter应用·Esc取消"
         )
         self.lbl_hint.setObjectName("HintBar")
         self.lbl_hint.setWordWrap(True)
@@ -605,11 +624,13 @@ class MainWindow(QMainWindow):
         self.cmb_preset.currentIndexChanged.connect(self._on_preset_selected)
         preset_row.addWidget(self.cmb_preset, 1)
         self.btn_preset_save = QPushButton("保存")
-        self.btn_preset_save.setFixedWidth(50)
+        self.btn_preset_save.setObjectName("CompactBtn")
+        self.btn_preset_save.setMinimumWidth(44)
         self.btn_preset_save.clicked.connect(self._save_preset)
         preset_row.addWidget(self.btn_preset_save)
         self.btn_preset_delete = QPushButton("删除")
-        self.btn_preset_delete.setFixedWidth(50)
+        self.btn_preset_delete.setObjectName("CompactBtn")
+        self.btn_preset_delete.setMinimumWidth(44)
         self.btn_preset_delete.clicked.connect(self._delete_preset)
         preset_row.addWidget(self.btn_preset_delete)
         right_layout.addLayout(preset_row)
@@ -1093,14 +1114,13 @@ class MainWindow(QMainWindow):
                     "\n\n高危磁盘：" + policy.badge + "\n"
                     + "\n".join(f"· {reason}" for reason in policy.reasons)
                 )
-            reply = QMessageBox.question(
+            reply = message_question(
                 self, "高危磁盘确认" if policy.require_confirm else "确认改名",
                 f"确定把 {d.letter}: 的名称从「{d.label or '（无）'}」"
                 f"改为「{new_label or '（空）'}」吗？\n\n"
                 "改名不影响磁盘数据，但按卷标识别路径的脚本可能需要调整。"
                 f"{risk_note}",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+                default_no=True,
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
@@ -1132,7 +1152,7 @@ class MainWindow(QMainWindow):
         )
         if synced:
             msg += "\n\n已同步更新 autorun.inf 中的 Label。"
-        QMessageBox.information(self, "改名成功", msg)
+        message_info(self, "改名成功", msg)
 
     def _show_drive_preview(self, entry: "DriveEntry", status: Optional[str] = None) -> None:
         """把中间画布切回"该磁盘当前图标"的预览态。"""
@@ -1187,6 +1207,8 @@ class MainWindow(QMainWindow):
             )
 
     def _load_image(self, path: str) -> None:
+        if self._io_busy:
+            return
         ext = os.path.splitext(path)[1].lower()
         if ext not in SUPPORTED_IMAGE_EXT:
             self._warn("不支持的格式", f"仅支持 PNG / JPG / WEBP / BMP，当前为 {ext or '未知'}。")
@@ -1197,20 +1219,47 @@ class MainWindow(QMainWindow):
             img = reader.read()
             if img.isNull():
                 raise ValueError(reader.errorString() or "图像解码失败")
-            self.cropper.set_image(img)
-            self.btn_reset_crop.setEnabled(True)
-            self.btn_apply.setEnabled(True)
-            self.btn_export.setEnabled(True)
-            self.btn_cancel.setEnabled(True)
-            self._update_radius_enabled()
-            self.cropper.setFocus()
-            self.statusBar().showMessage(
-                f"已导入 {os.path.basename(path)} · {img.width()}×{img.height()}"
-            )
-            self._update_previews()
-            self._update_apply_enabled()
+            self._apply_loaded_qimage(img, os.path.basename(path))
         except Exception as exc:
             self._warn("图片无法读取", f"文件可能已损坏或格式不受支持。\n\n{exc}")
+
+    def _apply_loaded_qimage(self, img: QImage, name: str) -> None:
+        """把已解码的 QImage 挂到当前裁剪画布，供文件/剪贴板共用。"""
+        self.cropper.set_image(img)
+        self.btn_reset_crop.setEnabled(True)
+        self.btn_apply.setEnabled(True)
+        self.btn_export.setEnabled(True)
+        self.btn_cancel.setEnabled(True)
+        self._update_radius_enabled()
+        self.cropper.setFocus()
+        self.statusBar().showMessage(
+            f"已导入 {name} · {img.width()}×{img.height()}"
+        )
+        self._update_previews()
+        self._update_apply_enabled()
+
+    def _paste_from_clipboard(self) -> None:
+        """Ctrl+V：优先剪贴板位图，其次资源管理器复制的图片文件。"""
+        if self._io_busy:
+            self.statusBar().showMessage("后台任务执行中，已忽略粘贴")
+            return
+        mime = QApplication.clipboard().mimeData()
+        if mime is None:
+            self.statusBar().showMessage("剪贴板中没有可用图片")
+            return
+        if mime.hasImage():
+            raw = mime.imageData()
+            img = raw if isinstance(raw, QImage) else QImage(raw)
+            if isinstance(img, QImage) and not img.isNull():
+                self._apply_loaded_qimage(img, "剪贴板图片")
+                return
+        if mime.hasUrls():
+            for url in mime.urls():
+                path = url.toLocalFile()
+                if path and os.path.splitext(path)[1].lower() in SUPPORTED_IMAGE_EXT:
+                    self._load_image(path)
+                    return
+        self.statusBar().showMessage("剪贴板中没有可用图片")
 
     def _reset_crop_clicked(self) -> None:
         if self._io_busy:
@@ -1435,8 +1484,8 @@ class MainWindow(QMainWindow):
     def _save_preset(self) -> None:
         current = self.cmb_preset.currentText()
         suggest = "" if self._preset_store.is_builtin(current) else current
-        name, ok = QInputDialog.getText(
-            self, "保存风格预设", "预设名称：", QLineEdit.EchoMode.Normal, suggest
+        name, ok = input_text(
+            self, "保存风格预设", "预设名称：", suggest, "例如：我的常用风格"
         )
         name = (name or "").strip()
         if not ok or not name:
@@ -1446,11 +1495,10 @@ class MainWindow(QMainWindow):
             return
         existing = self._preset_store.get(name)
         if existing is not None and not existing.builtin:
-            reply = QMessageBox.question(
+            reply = message_question(
                 self, "覆盖预设",
                 f"预设「{name}」已存在，是否覆盖？",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
+                default_no=True,
             )
             if reply != QMessageBox.StandardButton.Yes:
                 return
@@ -1468,11 +1516,10 @@ class MainWindow(QMainWindow):
         if self._preset_store.is_builtin(name):
             self._warn("无法删除", "内置默认预设不可删除。")
             return
-        reply = QMessageBox.question(
+        reply = message_question(
             self, "删除预设",
             f"确定删除风格预设「{name}」吗？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            default_no=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -1730,14 +1777,13 @@ class MainWindow(QMainWindow):
         if not policy.require_confirm:
             return True
         reasons = "\n".join(f"· {reason}" for reason in policy.reasons)
-        reply = QMessageBox.question(
+        reply = message_question(
             self, "高危磁盘确认",
             f"即将对 {entry.letter}: 执行「{action}」。\n\n"
             f"风险级别：{policy.badge}\n{reasons}\n\n"
             "该盘可能是系统盘或 PE/引导盘；如果盘上已有第三方 autorun.inf，"
             "本工具会先备份再覆盖。\n\n确定继续吗？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            default_no=True,
         )
         return reply == QMessageBox.StandardButton.Yes
 
@@ -1880,7 +1926,7 @@ class MainWindow(QMainWindow):
             detail += "\n若仍显示旧图标，按 F5 或重新打开资源管理器。"
             self.statusBar().showMessage(f"{d.letter}: 图标已应用")
             if not self._closing:
-                QMessageBox.information(self, "应用成功", detail)
+                message_info(self, "应用成功", detail)
         else:
             msg = "已写入：" + (
                 "、".join(f"{d.letter}:" for d, _info in ok) if ok else "无"
@@ -1891,7 +1937,7 @@ class MainWindow(QMainWindow):
                 f"应用完成：成功 {len(ok)} 个，失败 {len(failed)} 个"
             )
             if not self._closing:
-                QMessageBox.information(self, "应用完成", msg)
+                message_info(self, "应用完成", msg)
 
     def _finish_restore(self, result: dict, context: dict) -> None:
         failed = result.get("failed", [])
@@ -1899,7 +1945,7 @@ class MainWindow(QMainWindow):
             detail = result.get("fatal") or ("\n".join(failed) if failed else "操作失败")
             self.statusBar().showMessage("恢复完成：0 个成功")
             if not self._closing:
-                QMessageBox.information(self, "恢复默认图标", detail)
+                message_info(self, "恢复默认图标", detail)
             return
         d, info = result["ok"][0]
         self._session.pop_draft(d.identity)
@@ -1918,16 +1964,14 @@ class MainWindow(QMainWindow):
                 "请点右侧「以管理员身份重启」后重试。"
             )
         if not self._closing:
-            QMessageBox.information(
-                self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:"
-            )
+            message_info(self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:")
 
     def _finish_export(self, result: dict, context: dict) -> None:
         failed = result.get("failed", [])
         if not result.get("ok"):
             self.statusBar().showMessage("导出失败")
             if not self._closing:
-                QMessageBox.information(
+                message_info(
                     self, "导出失败",
                     result.get("fatal") or "\n".join(failed) or "导出失败",
                 )
@@ -1935,7 +1979,7 @@ class MainWindow(QMainWindow):
         info = result["ok"][0]
         self.statusBar().showMessage(f"已导出到 {info['folder']}")
         if not self._closing:
-            QMessageBox.information(
+            message_info(
                 self, "导出成功",
                 f"文件夹：\n{info['folder']}\n\n{info['note']}"
                 f"icon.ico：{os.path.getsize(info['ico_path']) / 1024:.1f} KB\n"
@@ -2167,13 +2211,12 @@ class MainWindow(QMainWindow):
                 "\n\n高危磁盘：" + policy.badge + "\n"
                 + "\n".join(f"· {reason}" for reason in policy.reasons)
             )
-        reply = QMessageBox.question(
+        reply = message_question(
             self, "恢复默认图标",
             f"将从 {d.letter}: 删除本工具生成的图标文件、autorun.inf 和注册表配置"
             "（如有），并还原之前备份的第三方 autorun.inf。"
             f"{risk_note}\n\n确定继续吗？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
+            default_no=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
@@ -2260,4 +2303,73 @@ class MainWindow(QMainWindow):
         event.ignore()
 
     def _warn(self, title: str, text: str) -> None:
-        QMessageBox.warning(self, title, text)
+        message_warning(self, title, text)
+
+    # ---------- 未保存更改 / 关闭确认 / Ctrl+V
+
+    def _collect_unsaved_changes(self) -> List[str]:
+        """收集关闭窗口前需要提示的未保存内容。"""
+        items: List[str] = []
+        pending = [
+            d for d in self._drives
+            if self._session.get_draft(d.identity) is not None
+        ]
+        if pending:
+            letters = "、".join(f"{d.letter}:" for d in pending)
+            items.append(
+                f"{len(pending)} 个磁盘有未应用的图标编辑（{letters}）"
+            )
+        if (self._current is not None and self.edit_label.isEnabled()
+                and self.edit_label.text() != (self._current.label or "")):
+            items.append(
+                f"{self._current.letter}: 磁盘名称已修改为"
+                f"「{self.edit_label.text()}」但未点击「改名」"
+            )
+        return items
+
+    def _confirm_close_with_unsaved(self, items: List[str]) -> bool:
+        text = "以下内容尚未保存：\n\n" + "\n".join(f"· {i}" for i in items)
+        text += "\n\n要继续编辑，还是放弃修改并退出？"
+        return message_question(
+            self, "有未保存的修改", text, default_no=True
+        ) == QMessageBox.StandardButton.Yes
+
+    def keyPressEvent(self, event):
+        """窗口级快捷键：不抢输入框的按键，事件到达主窗口时才处理。"""
+        paste = (
+            event.key() == Qt.Key.Key_V
+            and bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        )
+        if paste:
+            focus = QApplication.focusWidget()
+            if isinstance(focus, QLineEdit):
+                super().keyPressEvent(event)
+                return
+            self._paste_from_clipboard()
+            event.accept()
+            return
+        if self.cropper.has_image():
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                self._cancel_edit()
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._apply_icon()
+                event.accept()
+                return
+            shape_map = {
+                Qt.Key.Key_1: SHAPE_SQUARE,
+                Qt.Key.Key_2: SHAPE_ROUNDED,
+                Qt.Key.Key_3: SHAPE_CIRCLE,
+            }
+            if key in shape_map and not (
+                event.modifiers() & (Qt.KeyboardModifier.ControlModifier
+                                     | Qt.KeyboardModifier.AltModifier)
+            ):
+                focus = QApplication.focusWidget()
+                if not isinstance(focus, QLineEdit):
+                    self._on_shape_changed(shape_map[key])
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
