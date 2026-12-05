@@ -4,7 +4,7 @@
 
 作者：**ST2ange | 大肥鱼**
 
-> 纯原创实现，单文件，不依赖任何第三方封装库。仅使用 PySide6（GUI）与 Pillow（图像处理）两个公开依赖。
+> 纯原创实现，采用 `src/main.py` 薄入口 + `src/driveicon/` 分层架构，不依赖任何第三方封装库。运行依赖仅 PySide6（GUI）与 Pillow（图像处理）；测试/发布额外使用 pytest 与 PyInstaller。
 
 ---
 
@@ -48,14 +48,30 @@ python src\main.py
 
 ## 打包
 
-```bash
-pip install pyinstaller
+推荐使用项目根目录的自动构建流水线（自动做版本一致性、资源完整性、测试门禁、PyInstaller 打包和 EXE 版本/哈希验收）：
 
+```bash
+pip install pyinstaller pytest
+python build.py
+```
+
+仅跳过测试门禁时：
+
+```bash
+python build.py --skip-tests
+```
+
+构建产物会复制到项目根目录的 `DriveIconStudio.exe`，构建结束后自动清理 `build/`、`dist/`、`.spec` 和测试缓存。
+
+手工等价命令：
+
+```bash
 pyinstaller --noconfirm --onefile --windowed ^
   --name DriveIconStudio ^
   --icon src\app.ico ^
   --uac-admin ^
   --version-file src\version_info.txt ^
+  --paths src ^
   --add-data "src\app.ico;." ^
   --add-data "src\check.png;." ^
   --exclude-module tkinter ^
@@ -64,9 +80,7 @@ pyinstaller --noconfirm --onefile --windowed ^
   src\main.py
 ```
 
-产物：`dist\DriveIconStudio.exe`（约 52 MB，`Subsystem=2`，双击无黑框，启动时请求管理员权限）
-
-> 想让启动更快，把 `--onefile` 换成 `--onedir`，代价是得到一个文件夹。
+> PyInstaller 的 `--onefile` 启动器会有一个父进程和一个实际应用子进程。任务管理器里看到两个 `DriveIconStudio.exe` 是正常现象。
 
 ---
 
@@ -92,7 +106,7 @@ pyinstaller --noconfirm --onefile --windowed ^
 - **新增**：自定义描边取色器，支持 HSV 十字拖动、色相条、A 通道长条、桌面吸管；拖动/吸色时主预览实时变化，取消恢复原色
 - **新增**：裁剪框方向键微调，↑↓←→ 每次 1px，Shift+方向键 10px；到边界自动停住
 - **修复**：勾选描边/阴影后复选框指示器消失；改用显式蓝色对勾样式
-- **测试**：`smoke_test.py` 167 项；`regression_test.py` 67 项
+- **测试**：`smoke_test.py` 167 项；`regression_test.py` 180 项；pytest 统一入口 2 项（串联两套脚本）
 
 ### v2.12.0
 
@@ -275,25 +289,39 @@ img.putalpha(mask)
 ```
 DriveIconStudio/
 ├─ src/
-│  ├─ main.py              # 全部代码（约 4200 行，单文件）
+│  ├─ main.py              # 薄入口/兼容门面（约 90 行）
+│  ├─ driveicon/           # 分层应用代码
+│  │  ├─ constants.py      # 版本/资源路径/常量
+│  │  ├─ models.py         # DriveEntry / NormalizedCrop / RenderStyle
+│  │  ├─ win32_api.py      # 纯 ctypes Win32 / autorun / 注册表 / Shell
+│  │  ├─ imaging.py        # 纯 Pillow 图像与 7 层 ICO 管线
+│  │  ├─ session.py        # SessionStore / DriveDraft 状态中枢
+│  │  ├─ policy.py         # DrivePolicy：系统盘/PE/只读盘
+│  │  ├─ writer.py         # IconWriter 两阶段事务 + 恢复/导出
+│  │  ├─ qt_compat.py      # PySide6 优先 / PyQt6 回退
+│  │  └─ ui/               # MainWindow / 裁剪 / 取色器 / 主题 / 控件
 │  ├─ smoke_test.py        # 无头验收测试，167 项断言
-│  ├─ regression_test.py   # 本次修复回归测试，67 项断言
+│  ├─ regression_test.py   # 回归测试，180 项断言
 │  ├─ make_icon.py         # 生成 app.ico
 │  ├─ app.ico              # 应用图标
 │  ├─ check.png            # 复选框对勾
 │  └─ version_info.txt     # EXE 版本资源
+├─ tests/test_all.py       # pytest 统一入口（子进程串联两套脚本）
+├─ pytest.ini
+├─ build.py                # 自动构建/测试门禁/产物验收
 ├─ review_screenshots/     # 真实字体/修复验证截图
 ├─ BUG_REPORT.md           # 缺陷与修复记录
 ├─ LICENSE                 # MIT
 └─ README.md
 ```
 
-`smoke_test.py` / `regression_test.py` 用 `QT_QPA_PLATFORM=offscreen` 跑，不需要显示器：
+`smoke_test.py` / `regression_test.py` 可用无头环境独立运行，也可以用 pytest 串联：
 
 ```bash
 set QT_QPA_PLATFORM=offscreen
 python src\smoke_test.py
 python src\regression_test.py
+pytest -q
 ```
 
 会逐项验证盘符扫描、裁剪几何、三种形状的四角 Alpha、7 层 ICO 每层的透明通道、`autorun.inf` 编码，以及本次修复的导出/恢复/热插拔/原子写/EXIF 等场景。

@@ -183,6 +183,7 @@ class MainWindow(QMainWindow):
         self._io_busy = False
         self._pending_hotplug_refresh = False
         self._io_cancel = threading.Event()
+        self._closing = False
         self._hotplug_timer = QTimer(self)
         self._hotplug_timer.setSingleShot(True)
         self._hotplug_timer.setInterval(350)
@@ -247,13 +248,38 @@ class MainWindow(QMainWindow):
         if self.theme_mode == "auto":
             self._apply_theme()
 
-    def closeEvent(self, event):
+    def _save_window_settings(self) -> None:
         try:
             self._settings.setValue("theme_mode", self.theme_mode)
             self._settings.setValue("geometry", self.saveGeometry())
             self._settings.sync()
         except Exception:
             pass
+
+    def closeEvent(self, event):
+        self._closing = True
+        self._preview_timer.stop()
+        self._hotplug_timer.stop()
+        self._preview_gen += 1
+        try:
+            active_io = self._io_busy or self._io_thread is not None
+            active_preview = self._preview_pool.activeThreadCount() > 0
+            if active_io:
+                self._io_cancel.set()
+            if active_io or active_preview:
+                if not self.wait_for_tasks(15000):
+                    self._closing = False
+                    self._save_window_settings()
+                    self.statusBar().showMessage("后台任务尚未结束，已取消关闭")
+                    event.ignore()
+                    return
+        except Exception:
+            logging.exception("closeEvent task drain failed")
+        self._preview_timer.stop()
+        self._hotplug_timer.stop()
+        self._preview_gen += 1
+        self._closing = False
+        self._save_window_settings()
         super().closeEvent(event)
 
     # ---------- UI 构建
@@ -1504,7 +1530,8 @@ class MainWindow(QMainWindow):
                 detail += info.backup_note
             detail += "\n若仍显示旧图标，按 F5 或重新打开资源管理器。"
             self.statusBar().showMessage(f"{d.letter}: 图标已应用")
-            QMessageBox.information(self, "应用成功", detail)
+            if not self._closing:
+                QMessageBox.information(self, "应用成功", detail)
         else:
             msg = "已写入：" + (
                 "、".join(f"{d.letter}:" for d, _info in ok) if ok else "无"
@@ -1514,14 +1541,16 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(
                 f"应用完成：成功 {len(ok)} 个，失败 {len(failed)} 个"
             )
-            QMessageBox.information(self, "应用完成", msg)
+            if not self._closing:
+                QMessageBox.information(self, "应用完成", msg)
 
     def _finish_restore(self, result: dict, context: dict) -> None:
         failed = result.get("failed", [])
         if not result.get("ok"):
             detail = result.get("fatal") or ("\n".join(failed) if failed else "操作失败")
             self.statusBar().showMessage("恢复完成：0 个成功")
-            QMessageBox.information(self, "恢复默认图标", detail)
+            if not self._closing:
+                QMessageBox.information(self, "恢复默认图标", detail)
             return
         d, info = result["ok"][0]
         self._session.pop_draft(d.identity)
@@ -1539,25 +1568,30 @@ class MainWindow(QMainWindow):
                 "\n\n注意：注册表项未能删除，需要管理员权限。\n"
                 "请点右侧「以管理员身份重启」后重试。"
             )
-        QMessageBox.information(self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:")
+        if not self._closing:
+            QMessageBox.information(
+                self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:"
+            )
 
     def _finish_export(self, result: dict, context: dict) -> None:
         failed = result.get("failed", [])
         if not result.get("ok"):
             self.statusBar().showMessage("导出失败")
-            QMessageBox.information(
-                self, "导出失败",
-                result.get("fatal") or "\n".join(failed) or "导出失败",
-            )
+            if not self._closing:
+                QMessageBox.information(
+                    self, "导出失败",
+                    result.get("fatal") or "\n".join(failed) or "导出失败",
+                )
             return
         info = result["ok"][0]
         self.statusBar().showMessage(f"已导出到 {info['folder']}")
-        QMessageBox.information(
-            self, "导出成功",
-            f"文件夹：\n{info['folder']}\n\n{info['note']}"
-            f"icon.ico：{os.path.getsize(info['ico_path']) / 1024:.1f} KB\n"
-            f"PNG 数量：{info['png_count']}",
-        )
+        if not self._closing:
+            QMessageBox.information(
+                self, "导出成功",
+                f"文件夹：\n{info['folder']}\n\n{info['note']}"
+                f"icon.ico：{os.path.getsize(info['ico_path']) / 1024:.1f} KB\n"
+                f"PNG 数量：{info['png_count']}",
+            )
 
     # ---------- 热插拔 ----------
 

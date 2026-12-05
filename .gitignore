@@ -16,6 +16,9 @@ dist/
 .idea/
 *.swp
 
+# pytest
+.pytest_cache/
+
 # OS
 Thumbs.db
 desktop.ini

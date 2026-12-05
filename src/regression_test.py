@@ -16,8 +16,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PIL import Image, ImageChops, ImageDraw
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QWheelEvent
+from PySide6.QtCore import (
+    QEvent, QMimeData, QPoint, QPointF, QRect, QRectF, Qt, QUrl,
+)
+from PySide6.QtGui import (
+    QColor, QDropEvent, QImage, QKeyEvent, QMouseEvent, QPainter, QWheelEvent,
+)
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import main as M
@@ -47,6 +51,18 @@ def make_qimage(color=(30, 120, 200, 255), size=(1000, 600)):
     img = QImage(size[0], size[1], QImage.Format.Format_RGBA8888)
     img.fill(QColor(*color))
     return img
+
+
+class _FakeScreen:
+    def __init__(self, pixmap, geometry):
+        self._pixmap = pixmap
+        self._geometry = geometry
+
+    def grabWindow(self, _handle):
+        return self._pixmap
+
+    def geometry(self):
+        return self._geometry
 
 
 def main():
@@ -597,6 +613,170 @@ def main():
         win._stroke_color = old_stroke
         win._update_previews()
 
+        # ---------- 吸管：真实事件/取消/确认 + 主对话框取消恢复 ----------
+        orig_screen_at = M.QGuiApplication.screenAt
+        orig_primary_screen = M.QGuiApplication.primaryScreen
+        fake_image = QImage(100, 100, QImage.Format.Format_RGBA8888)
+        fake_image.fill(QColor(255, 0, 0, 255))
+        fp = QPainter(fake_image)
+        fp.fillRect(50, 0, 50, 50, QColor(0, 255, 0, 255))
+        fp.fillRect(0, 50, 50, 50, QColor(0, 0, 255, 255))
+        fp.fillRect(50, 50, 50, 50, QColor(255, 255, 0, 255))
+        fp.end()
+        fake_screen = _FakeScreen(M.QPixmap.fromImage(fake_image), QRect(0, 0, 100, 100))
+        M.QGuiApplication.screenAt = staticmethod(lambda _pos: None)
+        M.QGuiApplication.primaryScreen = staticmethod(lambda: fake_screen)
+        try:
+            picker = M.ScreenColorPicker()
+            previews = []
+            picker.colorPreviewChanged.connect(lambda c: previews.append(QColor(c)))
+            picker.show()
+            app.processEvents()
+            move = QMouseEvent(
+                QEvent.Type.MouseMove, QPointF(75, 25), QPointF(75, 25),
+                Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            QApplication.sendEvent(picker, move)
+            check("吸管移动发出实时预览色",
+                  bool(previews) and picker._current.green() > 200,
+                  f"-> {picker._current.getRgb()}")
+            picker.close()
+
+            cancelled = []
+            p_cancel = M.ScreenColorPicker()
+            p_cancel.cancelled.connect(lambda: cancelled.append(1))
+            p_cancel.show()
+            app.processEvents()
+            right_click = QMouseEvent(
+                QEvent.Type.MouseButtonPress, QPointF(75, 25), QPointF(75, 25),
+                Qt.MouseButton.RightButton, Qt.MouseButton.RightButton,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            QApplication.sendEvent(p_cancel, right_click)
+            check("吸管右键取消并清空选择", len(cancelled) == 1 and p_cancel._done)
+
+            esc_cancelled = []
+            p_esc = M.ScreenColorPicker()
+            p_esc.cancelled.connect(lambda: esc_cancelled.append(1))
+            p_esc.show()
+            app.processEvents()
+            QApplication.sendEvent(
+                p_esc,
+                QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape,
+                          Qt.KeyboardModifier.NoModifier),
+            )
+            check("吸管 Esc 取消", len(esc_cancelled) == 1 and p_esc._done)
+
+            selected = []
+            p_ok = M.ScreenColorPicker()
+            p_ok.colorSelected.connect(lambda c: selected.append(QColor(c)))
+            p_ok.show()
+            app.processEvents()
+            QApplication.sendEvent(
+                p_ok,
+                QMouseEvent(
+                    QEvent.Type.MouseMove, QPointF(75, 25), QPointF(75, 25),
+                    Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            QApplication.sendEvent(
+                p_ok,
+                QMouseEvent(
+                    QEvent.Type.MouseButtonPress, QPointF(75, 25), QPointF(75, 25),
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            check("吸管左键确认绿色",
+                  bool(selected) and selected[0].green() > 200 and p_ok._done,
+                  f"-> {selected[-1].getRgb() if selected else None}")
+
+            p_enter = M.ScreenColorPicker()
+            enter_selected = []
+            p_enter.colorSelected.connect(
+                lambda c: enter_selected.append(QColor(c))
+            )
+            p_enter.show()
+            app.processEvents()
+            QApplication.sendEvent(
+                p_enter,
+                QMouseEvent(
+                    QEvent.Type.MouseMove, QPointF(25, 75), QPointF(25, 75),
+                    Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ),
+            )
+            QApplication.sendEvent(
+                p_enter,
+                QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Return,
+                          Qt.KeyboardModifier.NoModifier),
+            )
+            check("吸管 Enter 确认蓝色",
+                  bool(enter_selected) and enter_selected[0].blue() > 200,
+                  f"-> {enter_selected[-1].getRgb() if enter_selected else None}")
+
+            dlg = M.ColorPickerDialog(QColor(10, 20, 30, 200), win)
+            dlg.show()
+            app.processEvents()
+            original = QColor(dlg.color())
+            dlg._pick_screen()
+            app.processEvents()
+            check("主取色器打开吸管预览", dlg._picker is not None)
+            dlg._picker._sample(QPoint(75, 25))
+            check("吸管预览同步主对话框颜色",
+                  dlg.color().green() > 200 and dlg.color().alpha() == 200,
+                  f"-> {dlg.color().getRgb()}")
+            dlg._picker._cancel()
+            app.processEvents()
+            check("吸管取消恢复主对话框原色",
+                  dlg.color().getRgb() == original.getRgb() and dlg._picker is None,
+                  f"-> {dlg.color().getRgb()} / {original.getRgb()}")
+            dlg._pick_screen()
+            app.processEvents()
+            dlg._picker.colorSelected.emit(QColor(10, 200, 30, 55))
+            app.processEvents()
+            check("吸管确认保留新色并恢复 A 通道",
+                  dlg.color().green() >= 200 and dlg.color().alpha() == 200
+                  and dlg._picker is None,
+                  f"-> {dlg.color().getRgb()}")
+            dlg.close()
+
+            old_main_stroke = QColor(win._stroke_color)
+            orig_exec = M.ColorPickerDialog.exec
+
+            def cancel_exec(self):
+                self.set_color(QColor(1, 2, 3, 4))
+                return M.QDialog.DialogCode.Rejected
+
+            M.ColorPickerDialog.exec = cancel_exec
+            try:
+                win._pick_stroke_color()
+            finally:
+                M.ColorPickerDialog.exec = orig_exec
+            check("主对话框取色取消恢复原描边色",
+                  win._stroke_color.getRgb() == old_main_stroke.getRgb())
+
+            accepted_color = QColor(9, 8, 7, 255)
+
+            def accept_exec(self):
+                self.set_color(accepted_color)
+                return M.QDialog.DialogCode.Accepted
+
+            M.ColorPickerDialog.exec = accept_exec
+            try:
+                win._pick_stroke_color()
+            finally:
+                M.ColorPickerDialog.exec = orig_exec
+            check("主对话框取色确认保留新描边色",
+                  win._stroke_color.getRgb() == accepted_color.getRgb())
+            win._stroke_color = old_main_stroke
+            win._update_previews()
+        finally:
+            M.QGuiApplication.screenAt = orig_screen_at
+            M.QGuiApplication.primaryScreen = orig_primary_screen
+
         # ---------- 裁剪框方向键 1px ----------
         win._load_image(img_path)
         win.cropper._reset_crop()
@@ -970,6 +1150,67 @@ def main():
         app.processEvents()
         check("刷新清理幽灵裁剪状态", "Z:GHOST" not in win._crop_states)
 
+        # ---------- 真实 QDropEvent：行拖放/空白/非图片 ----------
+        drop_a_root = os.path.join(tmp, "drop_a") + os.sep
+        drop_b_root = os.path.join(tmp, "drop_b") + os.sep
+        os.makedirs(drop_a_root, exist_ok=True)
+        os.makedirs(drop_b_root, exist_ok=True)
+        drop_a = M.DriveEntry("D7", drop_a_root, M.DRIVE_REMOVABLE, "拖放A", "NTFS", 1, 1)
+        drop_b = M.DriveEntry("E7", drop_b_root, M.DRIVE_REMOVABLE, "拖放B", "NTFS", 1, 1)
+        W.scan_drives = lambda: [drop_a, drop_b]
+        win._drives = [drop_a, drop_b]
+        win.drive_list.clear()
+        win.drive_list.addItem("D7: 拖放A")
+        win.drive_list.addItem("E7: 拖放B")
+        win.drive_list.setCurrentRow(0)
+        win._current = drop_a
+        win._show_drive_preview(drop_a)
+        app.processEvents()
+
+        image_mime = QMimeData()
+        image_mime.setUrls([QUrl.fromLocalFile(img_path)])
+        row_rect = win.drive_list.visualItemRect(win.drive_list.item(1))
+        drop_valid = QDropEvent(
+            QPointF(row_rect.center()), Qt.DropAction.CopyAction, image_mime,
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        )
+        win.drive_list.dropEvent(drop_valid)
+        app.processEvents()
+        check("QDropEvent 拖到有效行选中该盘",
+              win._current is not None and win._current.identity == drop_b.identity)
+        check("QDropEvent 行拖放挂载图片", win.cropper.has_image())
+        check("QDropEvent 行拖放不自动写盘",
+              not os.path.exists(os.path.join(drop_b_root, M.ICON_FILENAME)))
+        check("QDropEvent 有效拖放被接受", drop_valid.isAccepted())
+
+        same_current = win._current.identity
+        same_has_image = win.cropper.has_image()
+        blank_pos = QPointF(10, max(10, row_rect.bottom() + 12))
+        drop_blank = QDropEvent(
+            blank_pos, Qt.DropAction.CopyAction, image_mime,
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        )
+        win.drive_list.dropEvent(drop_blank)
+        app.processEvents()
+        check("QDropEvent 空白区被忽略且状态不变",
+              win._current is not None and win._current.identity == same_current
+              and win.cropper.has_image() == same_has_image)
+
+        text_path = os.path.join(tmp, "not_image.txt")
+        with open(text_path, "w", encoding="utf-8") as f:
+            f.write("not an image")
+        text_mime = QMimeData()
+        text_mime.setUrls([QUrl.fromLocalFile(text_path)])
+        drop_text = QDropEvent(
+            QPointF(row_rect.center()), Qt.DropAction.CopyAction, text_mime,
+            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+        )
+        win.drive_list.dropEvent(drop_text)
+        app.processEvents()
+        check("QDropEvent 非图片文件被忽略且状态不变",
+              win._current is not None and win._current.identity == same_current
+              and win.cropper.has_image() == same_has_image)
+
         # ---------- 第 4 步：写盘事务失败补偿 ----------
         tx1 = os.path.join(tmp, "tx_existing") + os.sep
         os.makedirs(tx1, exist_ok=True)
@@ -1146,6 +1387,41 @@ def main():
         check("I/O 空闲后热插拔补刷", scan_calls["n"] >= 2)
         win.nativeEvent("windows_generic_MSG", 0)
         check("nativeEvent 非法指针不崩溃", True)
+        W.scan_drives = orig_scan
+
+        # ---------- 第 5 步：窗口关闭等待后台任务 ----------
+        close_root = os.path.join(tmp, "close_drive") + os.sep
+        os.makedirs(close_root, exist_ok=True)
+        close_entry = M.DriveEntry(
+            "C8", close_root, M.DRIVE_REMOVABLE, "关闭测试", "NTFS", 1, 1
+        )
+        W.scan_drives = lambda: [close_entry]
+        close_win = M.MainWindow()
+        close_win.show()
+        app.processEvents()
+        close_win._drives = [close_entry]
+        close_win.drive_list.clear()
+        close_win.drive_list.addItem("C8: 关闭测试")
+        close_win._current = close_entry
+        close_win._load_image(img_path)
+        close_win._save_crop_state()
+        close_gen = close_win._preview_gen
+        close_win._start_async_preview()
+        close_win._apply_icon()
+        close_win.close()
+        app.processEvents()
+        check("closeEvent 停止预览/热插拔定时器",
+              not close_win._preview_timer.isActive()
+              and not close_win._hotplug_timer.isActive())
+        check("closeEvent 作废在途预览 generation",
+              close_win._preview_gen >= close_gen + 1)
+        check("closeEvent 等待 I/O 线程结束",
+              close_win._io_thread is None and not close_win._io_busy)
+        check("closeEvent 后预览池无活跃线程",
+              close_win._preview_pool.activeThreadCount() == 0)
+        check("closeEvent 实际完成关闭", not close_win.isVisible())
+        close_win.deleteLater()
+        app.processEvents()
         W.scan_drives = orig_scan
 
         # ---------- 空盘 UI 复位 ----------
