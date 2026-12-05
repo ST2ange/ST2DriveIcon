@@ -1,0 +1,549 @@
+# -*- coding: utf-8 -*-
+"""修复后回归测试（offscreen）。"""
+import ctypes
+import glob
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from ctypes import wintypes
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from PIL import Image, ImageChops, ImageDraw
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QWheelEvent
+from PySide6.QtWidgets import QApplication, QMessageBox
+
+import main as M
+
+OUT = os.path.join(tempfile.gettempdir(), "driveicon_regression_results.json")
+RESULTS = []
+
+
+def check(name, cond, extra=""):
+    RESULTS.append({"name": name, "pass": bool(cond), "extra": str(extra)})
+    print(("PASS " if cond else "FAIL ") + name + ("  " + str(extra) if extra else ""), flush=True)
+
+
+def attrs(path):
+    try:
+        return getattr(os.stat(path), "st_file_attributes", 0)
+    except OSError:
+        return None
+
+
+def make_pil(color=(30, 120, 200, 255)):
+    return Image.new("RGBA", (512, 512), color)
+
+
+def make_qimage(color=(30, 120, 200, 255), size=(1000, 600)):
+    img = QImage(size[0], size[1], QImage.Format.Format_RGBA8888)
+    img.fill(QColor(*color))
+    return img
+
+
+def main():
+    app = QApplication(sys.argv)
+    tmp = tempfile.mkdtemp(prefix="fix_reg_")
+    root = os.path.join(tmp, "drive") + os.sep
+    os.makedirs(root, exist_ok=True)
+    entry = M.DriveEntry("Q", root, M.DRIVE_REMOVABLE, "测试盘", "NTFS", 1 << 30, 1 << 31)
+    M.scan_drives = lambda: [entry]
+    ORIG_REFRESH = M.refresh_shell
+    refresh_count = {"n": 0}
+    M.refresh_shell = lambda letter, rebuild_cache=True: refresh_count.__setitem__("n", refresh_count["n"] + 1) or True
+    orig_info, orig_warn, orig_q = (M.QMessageBox.information, M.QMessageBox.warning,
+                                    M.QMessageBox.question)
+    questions = {"n": 0, "answer": QMessageBox.StandardButton.Yes}
+    M.QMessageBox.information = staticmethod(lambda *a, **k: 0)
+    M.QMessageBox.warning = staticmethod(lambda *a, **k: 0)
+    M.QMessageBox.question = staticmethod(
+        lambda *a, **k: questions.__setitem__("n", questions["n"] + 1) or questions["answer"])
+
+    win = M.MainWindow()
+    win.show()
+    app.processEvents()
+    win.resize(1280, 800)
+    app.processEvents()
+
+    try:
+        # ---------- 导出按钮点击 ----------
+        img_path = os.path.join(tmp, "src.png")
+        make_qimage().save(img_path)
+        win._load_image(img_path)
+        win._current = entry
+        app.processEvents()
+        dest_dir = os.path.join(tmp, "driveicon_Q")
+        dest = os.path.join(dest_dir, "icon.ico")
+        orig_dir = M.QFileDialog.getExistingDirectory
+        M.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: tmp)
+        try:
+            win.btn_export.click()
+            app.processEvents()
+        finally:
+            M.QFileDialog.getExistingDirectory = orig_dir
+        check("导出按钮已接线",
+              os.path.exists(dest) and os.path.getsize(dest) > 0,
+              f"-> {os.path.getsize(dest) if os.path.exists(dest) else 0} bytes")
+        check("导出 PNG 与 ico 同文件夹",
+              len(glob.glob(os.path.join(dest_dir, "icon_*.png"))) == 7)
+
+        # ---------- 布局（offscreen 几何） ----------
+        slider = win.slider_radius
+        card = slider.parentWidget()
+        check("形状滑块不超出卡片",
+              slider.mapTo(win, QPoint(slider.width(), 0)).x()
+              <= card.mapTo(win, QPoint(card.width(), 0)).x() - 8,
+              f"-> {slider.mapTo(win, QPoint(slider.width(), 0)).x()} / "
+              f"{card.mapTo(win, QPoint(card.width(), 0)).x()}")
+        check("窗口最小尺寸已提高", win.minimumWidth() >= 1200 and win.minimumHeight() >= 720,
+              f"-> {win.minimumWidth()}x{win.minimumHeight()}")
+        for name in ("btn_apply", "btn_export", "btn_restore"):
+            b = getattr(win, name)
+            check(f"{name} 在右侧固定操作区可见", b.isVisible(), "")
+        check("旧按钮已移除",
+              not hasattr(win, "btn_batch")
+              and not hasattr(win, "btn_rollback")
+              and not hasattr(win, "btn_refresh_cache"))
+
+        # ---------- 透明源图 Alpha ----------
+        transparent = Image.new("RGBA", (64, 64), (255, 0, 0, 0))
+        transparent.putpixel((32, 32), (255, 0, 0, 255))
+        masked = M.apply_shape_mask(transparent, M.SHAPE_CIRCLE, 0.0)
+        check("透明 PNG Alpha 保留", masked.getpixel((20, 20))[3] == 0,
+              f"-> {masked.getpixel((20, 20))[3]}")
+
+        # ---------- 阴影边距 ----------
+        opaque = Image.new("RGBA", (256, 256), (200, 60, 60, 255))
+        no_sh = M.compose_frame(opaque, 256, 256, 256, M.SHAPE_SQUARE, 0.0, 0,
+                                (255, 255, 255), None)
+        sh = M.compose_frame(opaque, 256, 256, 256, M.SHAPE_SQUARE, 0.0, 0,
+                             (255, 255, 255), (40, 45, 55, 24))
+        solid0 = no_sh.getchannel("A").point(lambda v: 255 if v == 255 else 0).getbbox()
+        solid1 = sh.getchannel("A").point(lambda v: 255 if v == 255 else 0).getbbox()
+        diff = ImageChops.difference(no_sh, sh)
+        diff_px = sum(1 for p in diff.getdata() if p != (0, 0, 0, 0))
+        check("无阴影时图标填满画布", solid0 == (0, 0, 256, 256), f"-> {solid0}")
+        check("开阴影后图标按 6% 留边", (solid1[2] - solid1[0]) == 226,
+              f"-> {solid1}")
+        check("方形阴影现在可见", diff_px > 5000, f"-> {diff_px} 个差异像素")
+
+        # ---------- 卷身份 / 热插拔 ----------
+        root_b = os.path.join(tmp, "drive_b") + os.sep
+        os.makedirs(root_b, exist_ok=True)
+        b = M.DriveEntry("Q", root_b, M.DRIVE_REMOVABLE, "U盘B", "NTFS", 1 << 30, 1 << 31)
+        crop_entry = M.DriveEntry("Q", root, M.DRIVE_REMOVABLE, "U盘A", "NTFS",
+                                  1 << 30, 1 << 31, "AAAA")
+        win._current = crop_entry
+        win.cropper.set_image(make_qimage((255, 0, 0, 255)))
+        app.processEvents()
+        win._crop_states[crop_entry.identity] = win.cropper.get_state()
+        win._drives = [b]
+        win._on_drive_selected(0)
+        app.processEvents()
+        check("同盘符换设备不恢复旧裁剪", not win.cropper.has_image(),
+              f"has_image={win.cropper.has_image()}")
+        check("换设备后 current 指向新卷", win._current is not None and win._current.root == root_b)
+
+        # ---------- resize / wheel ----------
+        win.cropper.set_image(make_qimage((30, 60, 220, 255), (1200, 900)))
+        win.cropper.resize(600, 600)
+        app.processEvents()
+        win.cropper._reset_crop()
+        win.cropper._clamp_crop()
+
+        def image_crop():
+            rect = win.cropper._image_rect()
+            crop = win.cropper._crop
+            scale = rect.width() / win.cropper._image.width()
+            return ((crop.x() - rect.x()) / scale, (crop.y() - rect.y()) / scale,
+                    crop.width() / scale, crop.height() / scale)
+
+        before = image_crop()
+        win.cropper.resize(900, 600)
+        app.processEvents()
+        after = image_crop()
+        drift = max(abs(a - b2) for a, b2 in zip(before, after))
+        check("resize 后裁剪区域不变", drift < 2.0, f"-> {drift:.1f}px")
+
+        win.cropper.resize(600, 600)
+        app.processEvents()
+        win.cropper._reset_crop()
+        r = win.cropper._crop
+        win.cropper._crop = QRectF(r.x() - 100, r.y() - 60, r.width() * 0.6, r.height() * 0.6)
+        win.cropper._clamp_crop()
+        before = image_crop()
+        pos = QPointF(win.cropper.width() / 2, win.cropper.height() / 2)
+        ev = QWheelEvent(pos, pos, QPoint(0, 0), QPoint(0, 120),
+                         Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                         Qt.ScrollPhase.NoScrollPhase, False)
+        win.cropper.wheelEvent(ev)
+        app.processEvents()
+        after = image_crop()
+        drift = max(abs(a - b2) for a, b2 in zip(before, after))
+        check("滚轮缩放后裁剪区域不漂移", drift < 2.0, f"-> {drift:.1f}px")
+
+        # ---------- 键盘 / 按钮同步 ----------
+        win._load_image(img_path)
+        app.processEvents()
+        win._shape_buttons[M.SHAPE_CIRCLE].click()
+        app.processEvents()
+        win._on_shape_changed(M.SHAPE_SQUARE)
+        check("键盘/程序切形状按钮同步", win._shape_buttons[M.SHAPE_SQUARE].isChecked()
+              and not win._shape_buttons[M.SHAPE_CIRCLE].isChecked())
+        win.edit_label.setFocus()
+        ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_1, Qt.KeyboardModifier.NoModifier, "1")
+        QApplication.sendEvent(win.edit_label, ev)
+        app.processEvents()
+        check("输入框内按 1 仍是输入", win.cropper.shape() == M.SHAPE_SQUARE
+              and "1" in win.edit_label.text(), repr(win.edit_label.text()))
+        win.btn_apply.setFocus()
+        ev2 = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_2, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(win.btn_apply, ev2)
+        app.processEvents()
+        check("按钮焦点下按 2 能切形状", win.cropper.shape() == M.SHAPE_ROUNDED,
+              f"-> {win.cropper.shape()}")
+
+        pm = win.btn_apply.grab().toImage()
+        c = pm.pixelColor(pm.width() // 2, pm.height() // 2)
+        check("启用态应用按钮有可见背景",
+              c.blue() > 150 and c.red() < 120, f"-> {c.getRgb()}")
+        check("导出按钮文案已改为图片文件", win.btn_export.text() == "导出图片文件")
+        check("无圆角预设行", not hasattr(win, "_radius_presets"))
+
+        # ---------- 颜色选择器：实时信号 / A 通道滑条 ----------
+        dlg = M.ColorPickerDialog(QColor("#ff0000"), win)
+        previews = []
+        dlg.colorPreviewChanged.connect(lambda q: previews.append(QColor(q)))
+        dlg.set_color(QColor(0, 255, 0, 128))
+        check("颜色选择器实时发出预览色", len(previews) >= 1)
+        check("颜色选择器支持 A 通道滑条", dlg.color().alpha() == 128)
+        dlg.slider_alpha.setValue(64)
+        app.processEvents()
+        check("拖动 A 通道改变颜色透明度", dlg.color().alpha() == 64,
+              f"-> {dlg.color().alpha()}")
+        dlg.close()
+
+        old_stroke = QColor(win._stroke_color)
+        win._preview_stroke_color(QColor(6, 7, 8, 123))
+        check("主预览接收实时描边颜色",
+              win._stroke_color.red() == 6 and win._stroke_color.alpha() == 123)
+        win._stroke_color = old_stroke
+        win._update_previews()
+
+        # ---------- 裁剪框方向键 1px ----------
+        win._load_image(img_path)
+        win.cropper._reset_crop()
+        win.cropper._clamp_crop()
+        app.processEvents()
+        x0, y0 = win.cropper._crop.x(), win.cropper._crop.y()
+        QApplication.sendEvent(
+            win.cropper,
+            QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right,
+                      Qt.KeyboardModifier.NoModifier),
+        )
+        check("方向键右移 1px", abs(win.cropper._crop.x() - (x0 + 1)) < 1e-6,
+              f"-> {win.cropper._crop.x()} / {x0}")
+        QApplication.sendEvent(
+            win.cropper,
+            QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Up,
+                      Qt.KeyboardModifier.NoModifier),
+        )
+        check("方向键上移 1px", abs(win.cropper._crop.y() - (y0 - 1)) < 1e-6,
+              f"-> {win.cropper._crop.y()} / {y0}")
+        QApplication.sendEvent(
+            win.cropper,
+            QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Right,
+                      Qt.KeyboardModifier.ShiftModifier),
+        )
+        check("Shift+方向键移动 10px", abs(win.cropper._crop.x() - (x0 + 11)) < 1e-6,
+              f"-> {win.cropper._crop.x()}")
+
+        # ---------- 导出：0 字节 / legacy / 无裁剪属性 + PNG ----------
+        zroot = os.path.join(tmp, "zero") + os.sep
+        os.makedirs(zroot, exist_ok=True)
+        open(os.path.join(zroot, M.ICON_FILENAME), "wb").close()
+        ze = M.DriveEntry("Z", zroot, M.DRIVE_REMOVABLE, "零字节", "NTFS", 1, 1)
+        win._current = ze
+        win.cropper.show_preview(None, "", "")
+        warns = {"n": 0}
+        M.QMessageBox.warning = staticmethod(lambda *a, **k: warns.__setitem__("n", warns["n"] + 1) or 0)
+        win._export_ico()
+        check("0 字节 ICO 被拒绝导出", warns["n"] == 1)
+
+        lroot = os.path.join(tmp, "legacy") + os.sep
+        os.makedirs(lroot, exist_ok=True)
+        M.save_multi_size_ico(make_pil(), os.path.join(lroot, M.LEGACY_ICON_FILENAME),
+                              M.SHAPE_SQUARE, 0.0)
+        le = M.DriveEntry("L", lroot, M.DRIVE_REMOVABLE, "旧版", "NTFS", 1, 1)
+        win._current = le
+        M.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: tmp)
+        try:
+            win._export_ico()
+        finally:
+            M.QFileDialog.getExistingDirectory = orig_dir
+        lico = os.path.join(tmp, "driveicon_L", "icon.ico")
+        check("legacy .drive_icon.ico 可导出", os.path.exists(lico) and os.path.getsize(lico) > 0)
+        check("无裁剪导出 PNG 与 ico 同文件夹",
+              len(glob.glob(os.path.join(tmp, "driveicon_L", "icon_*.png"))) == 7)
+
+        # 真实无裁剪导出属性
+        eroot = os.path.join(tmp, "existing") + os.sep
+        os.makedirs(eroot, exist_ok=True)
+        e = M.DriveEntry("E2", eroot, M.DRIVE_REMOVABLE, "已有", "NTFS", 1, 1)
+        M.save_multi_size_ico(make_pil(), os.path.join(eroot, M.ICON_FILENAME),
+                              M.SHAPE_SQUARE, 0.0)
+        M.set_hidden_system(os.path.join(eroot, M.ICON_FILENAME))
+        win._current = e
+        M.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: tmp)
+        try:
+            win._export_ico()
+        finally:
+            M.QFileDialog.getExistingDirectory = orig_dir
+        eico = os.path.join(tmp, "driveicon_E2", "icon.ico")
+        check("无裁剪导出属性恢复为普通文件",
+              not (attrs(eico) & 0x6), f"-> 0x{attrs(eico):02X}")
+
+        # ---------- 编码 ----------
+        for enc_name, data in {
+            "utf16le_nobom": "[Autorun]\r\nIcon=third.ico,0\r\n".encode("utf-16-le"),
+            "utf8_bom": b"\xef\xbb\xbf[Autorun]\r\nIcon=third.ico,0\r\n",
+            "icon_space": "[Autorun]\r\nIcon = third.ico,0\r\n".encode("utf-8"),
+        }.items():
+            r = os.path.join(tmp, enc_name) + os.sep
+            os.makedirs(r, exist_ok=True)
+            open(os.path.join(r, M.AUTORUN_FILENAME), "wb").write(data)
+            st = M.custom_icon_status("A", r)
+            check(f"autorun 识别 {enc_name}", st["autorun_icon"])
+
+        # ---------- 标签注入防护 ----------
+        check("validate_label 拒绝换行", M.validate_label("A\nB", "NTFS") is not None)
+        check("validate_label 拒绝制表符", M.validate_label("A\tB", "NTFS") is not None)
+        check("safe_autorun_label 清洗换行",
+              "\r" not in M.safe_autorun_label("A\r\nB")
+              and "\n" not in M.safe_autorun_label("A\r\nB"))
+        inj = os.path.join(tmp, "inj") + os.sep
+        os.makedirs(inj, exist_ok=True)
+        with open(os.path.join(inj, M.AUTORUN_FILENAME), "w", encoding="utf-16", newline="") as f:
+            f.write(f"{M.AUTORUN_MARKER}\r\n[Autorun]\r\nIcon={M.ICON_FILENAME},0\r\n")
+        M.update_autorun_label(inj, "GOOD\r\nopen=calc.exe")
+        text = open(os.path.join(inj, M.AUTORUN_FILENAME), encoding="utf-16",
+                    errors="ignore").read()
+        check("update_autorun_label 不注入额外键",
+              re.search(r"(?im)^\s*open\s*=", text) is None, repr(text))
+
+        # 左栏 HTML 转义
+        evil = M.DriveEntry("Q", root, M.DRIVE_REMOVABLE, "<b>EVIL</b>", "NTFS", 1, 1)
+        win._drives = [evil]
+        win._current = evil
+        win._on_drive_selected(0)
+        check("左栏转义卷标 HTML", "<b>EVIL</b>" not in win.lbl_drive_info.text())
+
+        # ---------- 主题颜色刷新 ----------
+        win._current = e
+        win._drives = [e]
+        win._on_drive_selected(0)
+        win.cmb_theme.setCurrentIndex(1)
+        app.processEvents()
+        dark_text = win.lbl_drive_info.text()
+        win.cmb_theme.setCurrentIndex(2)
+        app.processEvents()
+        light_text = win.lbl_drive_info.text()
+        check("切主题刷新左栏颜色", dark_text != light_text)
+
+        # ---------- 原子写 + 文件锁 ----------
+        aroot = os.path.join(tmp, "atomic") + os.sep
+        os.makedirs(aroot, exist_ok=True)
+        ae = M.DriveEntry("A2", aroot, M.DRIVE_REMOVABLE, "原子", "NTFS", 1, 1)
+        win.chk_registry.setChecked(False)
+        win._write_icon_to(ae, make_pil(), M.SHAPE_SQUARE, 0.0, 0,
+                           (255, 255, 255, 255), None)
+        ico = os.path.join(aroot, M.ICON_FILENAME)
+        before_bytes = open(ico, "rb").read()
+        CreateFileW = M.kernel32.CreateFileW
+        CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                                wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD,
+                                wintypes.HANDLE]
+        CreateFileW.restype = wintypes.HANDLE
+        h = CreateFileW(ico, 0x80000000, 0, None, 3, 0x80, None)
+        err = None
+        try:
+            win._write_icon_to(ae, make_pil((200, 50, 50, 255)), M.SHAPE_SQUARE, 0.0, 0,
+                               (255, 255, 255, 255), None)
+        except Exception as exc:
+            err = exc
+        finally:
+            if h not in (None, 0, wintypes.HANDLE(-1).value):
+                M.kernel32.CloseHandle(h)
+        check("文件占用时写入失败", err is not None, f"-> {type(err).__name__ if err else None}")
+        check("写入失败后原 ico 不变", open(ico, "rb").read() == before_bytes)
+        check("写入失败后无 .tmp 残留",
+              not any(n.endswith(".tmp") for n in os.listdir(aroot)), f"-> {os.listdir(aroot)}")
+
+        # ---------- 恢复默认：确认 / 第三方备份 / 回滚 ----------
+        rroot = os.path.join(tmp, "restore") + os.sep
+        os.makedirs(rroot, exist_ok=True)
+        re_ = M.DriveEntry("R2", rroot, M.DRIVE_REMOVABLE, "恢复", "NTFS", 1, 1)
+        win._write_icon_to(re_, make_pil(), M.SHAPE_SQUARE, 0.0, 0,
+                           (255, 255, 255, 255), None)
+        third = os.path.join(rroot, "autorun_backup_20260101_000000.inf")
+        with open(third, "w", encoding="utf-16", newline="") as f:
+            f.write("[Autorun]\r\nIcon=WEPE.ICO,0\r\n")
+        open(os.path.join(rroot, "WEPE.ICO"), "wb").write(b"x")
+        M.scan_drives = lambda: [re_]
+        win._drives = [re_]
+        win._current = re_
+        questions["n"] = 0
+        questions["answer"] = QMessageBox.StandardButton.No
+        win._restore_icon()
+        check("恢复默认取消时不删文件",
+              os.path.exists(os.path.join(rroot, M.ICON_FILENAME)), "")
+        questions["answer"] = QMessageBox.StandardButton.Yes
+        win._restore_icon()
+        app.processEvents()
+        check("恢复默认需要确认", questions["n"] >= 2, f"-> {questions['n']}")
+        check("恢复默认清理自家 ico",
+              not os.path.exists(os.path.join(rroot, M.ICON_FILENAME)))
+        restored_inf = os.path.join(rroot, M.AUTORUN_FILENAME)
+        check("恢复默认还原第三方 autorun",
+              os.path.exists(restored_inf)
+              and "WEPE.ICO" in open(restored_inf, encoding="utf-16", errors="ignore").read())
+        check("恢复默认清理第三方备份",
+              not os.path.exists(third), f"-> {os.listdir(rroot)}")
+
+        # 应用不再生成回滚备份
+        rr = os.path.join(tmp, "no_backup") + os.sep
+        os.makedirs(rr, exist_ok=True)
+        rr_e = M.DriveEntry("T2", rr, M.DRIVE_REMOVABLE, "无备份", "NTFS", 1, 1)
+        win._write_icon_to(rr_e, make_pil((200, 50, 50, 255)), M.SHAPE_SQUARE, 0.0, 0,
+                           (255, 255, 255, 255), None)
+        win._write_icon_to(rr_e, make_pil((50, 200, 50, 255)), M.SHAPE_SQUARE, 0.0, 0,
+                           (255, 255, 255, 255), None)
+        check("应用不再生成 drive_icon_prev.ico",
+              not os.path.exists(os.path.join(rr, M.BACKUP_ICON_FILENAME)))
+        M.scan_drives = lambda: [rr_e]
+        win._drives = [rr_e]
+        win._current = rr_e
+        win._restore_icon()
+        app.processEvents()
+        check("恢复默认清理自家 ico",
+              not os.path.exists(os.path.join(rr, M.ICON_FILENAME)))
+
+        # ---------- 注册表：可移动盘不写，固定盘写 ----------
+        rem = M.DriveEntry("M2", os.path.join(tmp, "rem") + os.sep, M.DRIVE_REMOVABLE,
+                           "U盘", "NTFS", 1, 1)
+        fix = M.DriveEntry("F2", os.path.join(tmp, "fix") + os.sep, M.DRIVE_FIXED,
+                           "本地", "NTFS", 1, 1)
+        os.makedirs(rem.root, exist_ok=True)
+        os.makedirs(fix.root, exist_ok=True)
+        reg_calls = {"n": 0}
+        win.chk_registry.setChecked(True)
+        win._write_registry = lambda letter, path: reg_calls.__setitem__("n", reg_calls["n"] + 1)
+        win._write_icon_to(rem, make_pil(), M.SHAPE_SQUARE, 0.0, 0,
+                           (255, 255, 255, 255), None)
+        check("可移动盘不写注册表", reg_calls["n"] == 0, f"-> {reg_calls['n']}")
+        win._write_icon_to(fix, make_pil(), M.SHAPE_SQUARE, 0.0, 0,
+                           (255, 255, 255, 255), None)
+        check("固定盘写注册表", reg_calls["n"] == 1, f"-> {reg_calls['n']}")
+
+        # ---------- EXIF 方向 ----------
+        exif_img = Image.new("RGB", (200, 100), (220, 30, 30))
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        exif_path = os.path.join(tmp, "rot.jpg")
+        exif_img.save(exif_path, exif=exif)
+        win._load_image(exif_path)
+        app.processEvents()
+        check("EXIF Orientation=6 自动旋转",
+              win.cropper._image.width() == 100 and win.cropper._image.height() == 200,
+              f"-> {win.cropper._image.width()}x{win.cropper._image.height()}")
+
+        # ---------- 预览节流 / 缓存 ----------
+        win._load_image(img_path)
+        app.processEvents()
+        t0 = __import__("time").perf_counter()
+        for _ in range(5):
+            win.cropper.cropped_pil(512, apply_mask=False)
+        dt = (__import__("time").perf_counter() - t0) / 5 * 1000
+        check("PIL 缓存后 cropped_pil < 20ms", dt < 20, f"-> {dt:.1f}ms")
+
+        # ---------- 多选磁盘后一次应用 ----------
+        d1 = M.DriveEntry("D3", os.path.join(tmp, "d1") + os.sep, M.DRIVE_REMOVABLE,
+                          "D1", "NTFS", 1, 1)
+        d2 = M.DriveEntry("D4", os.path.join(tmp, "d2") + os.sep, M.DRIVE_REMOVABLE,
+                          "D2", "NTFS", 1, 1)
+        os.makedirs(d1.root, exist_ok=True)
+        os.makedirs(d2.root, exist_ok=True)
+        img_path2 = os.path.join(tmp, "src_red.png")
+        make_qimage((220, 40, 40, 255)).save(img_path2)
+        win._drives = [d1, d2]
+        win.drive_list.clear()
+        win.drive_list.addItem("D3: D1")
+        win.drive_list.addItem("D4: D2")
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win._on_image_dropped(1, img_path2)
+        app.processEvents()
+        check("拖到行只选中该盘", win.drive_list.currentRow() == 1
+              and win._current is not None and win._current.identity == d2.identity)
+        check("拖到行只挂图不自动写盘",
+              win.cropper.has_image()
+              and not os.path.exists(os.path.join(d2.root, M.ICON_FILENAME)))
+        win._save_crop_state()
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win._save_crop_state()
+        win.drive_list.item(1).setSelected(True)
+        refresh_count["n"] = 0
+        run_calls = {"n": 0}
+        M.run_ie4uinit = lambda *a, **k: run_calls.__setitem__("n", run_calls["n"] + 1) or True
+        win.chk_registry.setChecked(False)
+        win._apply_icon()
+        app.processEvents()
+        check("多选应用写入 D3", os.path.exists(os.path.join(d1.root, M.ICON_FILENAME)))
+        check("多选应用写入 D4", os.path.exists(os.path.join(d2.root, M.ICON_FILENAME)))
+        check("多选应用只跑一次 ie4uinit", run_calls["n"] == 1, f"-> {run_calls['n']}")
+        check("多选应用按盘通知 Shell", refresh_count["n"] == 2, f"-> {refresh_count['n']}")
+        with Image.open(os.path.join(d1.root, M.ICON_FILENAME)) as im:
+            im.size = (256, 256)
+            c1 = im.convert("RGBA").getpixel((128, 128))
+        with Image.open(os.path.join(d2.root, M.ICON_FILENAME)) as im:
+            im.size = (256, 256)
+            c2 = im.convert("RGBA").getpixel((128, 128))
+        check("多选各盘使用各自图片", c1[2] > c1[0] and c2[0] > c2[2],
+              f"-> {c1} / {c2}")
+
+        # ---------- 空盘 UI 复位 ----------
+        M.scan_drives = lambda: []
+        win._refresh_drives()
+        app.processEvents()
+        check("无盘时 usage 归零", win.usage_bar.value() == 0)
+        check("无盘时预览清空", win.preview_256._pm is None)
+        check("无盘时 apply 禁用", not win.btn_apply.isEnabled())
+        check("无盘时形状按钮禁用",
+              all(not b.isEnabled() for b in win._shape_buttons.values()))
+
+    finally:
+        M.QMessageBox.information = orig_info
+        M.QMessageBox.warning = orig_warn
+        M.QMessageBox.question = orig_q
+        M.QFileDialog.getExistingDirectory = orig_dir if "orig_dir" in locals() else M.QFileDialog.getExistingDirectory
+        shutil.rmtree(tmp, ignore_errors=True)
+        results = {"checks": RESULTS, "tmp_exists": os.path.exists(tmp)}
+        with open(OUT, "w", encoding="utf-8") as f:
+            json.dump(results, f, ensure_ascii=False, indent=2)
+        print("wrote", OUT, flush=True)
+
+    failed = [r for r in RESULTS if not r["pass"]]
+    print(f"RESULT: {len(RESULTS) - len(failed)} passed, {len(failed)} failed", flush=True)
+    for r in failed:
+        print("  FAIL:", r["name"], r["extra"], flush=True)
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
