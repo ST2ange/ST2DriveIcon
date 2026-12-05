@@ -654,7 +654,8 @@ def main():
         ("透明0", (10, 45, 0, 6)),
         ("透明100", (10, 45, 100, 6)),
     ):
-        f = M.compose_frame(art36, 256, 256, 256, M.SHAPE_CIRCLE, 0.0, 0, (255, 255, 255), sh)
+        f = M.compose_frame(art36, 256, 256, 256, M.SHAPE_CIRCLE, 0.0, 0,
+                            (255, 255, 255), sh, dynamic_shadow=False)
         boxes[tag] = opaque_bbox(f)
     sizes = {tag: (b[2] - b[0], b[3] - b[1]) for tag, b in boxes.items()}
     ref = list(sizes.values())[0]

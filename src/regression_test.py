@@ -57,7 +57,9 @@ def main():
     refresh_count = {"n": 0}
     M.refresh_shell = lambda letter, rebuild_cache=True: refresh_count.__setitem__("n", refresh_count["n"] + 1) or True
     orig_info, orig_warn, orig_q = (M.QMessageBox.information, M.QMessageBox.warning,
-                                    M.QMessageBox.question)
+                                     M.QMessageBox.question)
+    orig_delete_registry = M.MainWindow._delete_registry
+    M.MainWindow._delete_registry = lambda self, letter: None
     questions = {"n": 0, "answer": QMessageBox.StandardButton.Yes}
     M.QMessageBox.information = staticmethod(lambda *a, **k: 0)
     M.QMessageBox.warning = staticmethod(lambda *a, **k: 0)
@@ -121,16 +123,91 @@ def main():
         opaque = Image.new("RGBA", (256, 256), (200, 60, 60, 255))
         no_sh = M.compose_frame(opaque, 256, 256, 256, M.SHAPE_SQUARE, 0.0, 0,
                                 (255, 255, 255), None)
+        # 兼容性锚点：原生固定 6% 边距行为仍然必须可复现。
         sh = M.compose_frame(opaque, 256, 256, 256, M.SHAPE_SQUARE, 0.0, 0,
-                             (255, 255, 255), (40, 45, 55, 24))
+                             (255, 255, 255), (40, 45, 55, 24), dynamic_shadow=False)
+        sh_regular = M.compose_frame(opaque, 256, 256, 256, M.SHAPE_SQUARE, 0.0, 0,
+                                     (255, 255, 255), (8, 45, 55, 6))
+        sh_large = M.compose_frame(opaque, 256, 256, 256, M.SHAPE_SQUARE, 0.0, 0,
+                                   (255, 255, 255), (40, 45, 55, 24))
         solid0 = no_sh.getchannel("A").point(lambda v: 255 if v == 255 else 0).getbbox()
         solid1 = sh.getchannel("A").point(lambda v: 255 if v == 255 else 0).getbbox()
+        solid_regular = sh_regular.getchannel("A").point(
+            lambda v: 255 if v == 255 else 0).getbbox()
+        solid_large = sh_large.getchannel("A").point(
+            lambda v: 255 if v == 255 else 0).getbbox()
         diff = ImageChops.difference(no_sh, sh)
         diff_px = sum(1 for p in diff.getdata() if p != (0, 0, 0, 0))
         check("无阴影时图标填满画布", solid0 == (0, 0, 256, 256), f"-> {solid0}")
         check("开阴影后图标按 6% 留边", (solid1[2] - solid1[0]) == 226,
               f"-> {solid1}")
+        check("常规阴影仍保持 6% 留边",
+              (solid_regular[2] - solid_regular[0]) == 226,
+              f"-> {solid_regular}")
+        check("大阴影动态放宽边距",
+              (solid_large[2] - solid_large[0]) < 226,
+              f"-> {solid_large}")
+        large_alpha = sh_large.getchannel("A")
+        edge_alpha = max(
+            large_alpha.crop((0, 0, 256, 1)).getextrema()[1],
+            large_alpha.crop((0, 255, 256, 256)).getextrema()[1],
+            large_alpha.crop((0, 0, 1, 256)).getextrema()[1],
+            large_alpha.crop((255, 0, 256, 256)).getextrema()[1],
+        )
+        check("大阴影不再贴画布边缘硬切", edge_alpha == 0,
+              f"-> edge_alpha={edge_alpha}")
         check("方形阴影现在可见", diff_px > 5000, f"-> {diff_px} 个差异像素")
+
+        # ---------- 半透明描边：内边缘不混黑，Alpha 正确 ----------
+        stroke_src = Image.new("RGBA", (128, 128), (200, 60, 60, 255))
+        semi_stroke = M.apply_stroke(
+            stroke_src, M.SHAPE_SQUARE, 0.0, 10, (255, 255, 255, 128)
+        )
+        opaque_stroke = M.apply_stroke(
+            stroke_src, M.SHAPE_SQUARE, 0.0, 10, (255, 255, 255, 255)
+        )
+        semi_ring = semi_stroke.getpixel((64, 3))
+        semi_inner = semi_stroke.getpixel((64, 20))
+        semi_seam = [semi_stroke.getpixel((64, y)) for y in range(8, 13)]
+        check("半透明描边 Alpha 正确", 120 <= semi_ring[3] <= 136,
+              f"-> {semi_ring}")
+        check("半透明描边外圈保持纯色", min(semi_ring[:3]) >= 250,
+              f"-> {semi_ring}")
+        check("半透明描边内侧保留原图", semi_inner[0] > 180 and semi_inner[1] < 100,
+              f"-> {semi_inner}")
+        check("半透明描边内缝不发黑", all(max(p[:3]) > 150 for p in semi_seam),
+              f"-> {semi_seam}")
+        check("不透明描边 Alpha 仍为 255", opaque_stroke.getpixel((64, 3))[3] == 255)
+        circle_stroke = M.apply_stroke(
+            Image.new("RGBA", (128, 128), (200, 60, 60, 255)),
+            M.SHAPE_CIRCLE, 0.0, 10, (255, 255, 255, 128),
+        )
+        check("描边外形外仍透明", circle_stroke.getpixel((0, 0))[3] == 0)
+
+        # ---------- Win32 声明 / 只读卷拒绝写入 ----------
+        check("ShellExecuteW 显式 restype",
+              M.shell32.ShellExecuteW.restype is not ctypes.c_int)
+        check("ShellExecuteW 显式 argtypes",
+              bool(M.shell32.ShellExecuteW.argtypes))
+        ro_root = os.path.join(tmp, "readonly") + os.sep
+        os.makedirs(ro_root, exist_ok=True)
+        ro_entry = M.DriveEntry("RO", ro_root, M.DRIVE_REMOVABLE,
+                                "只读", "NTFS", 1, 1)
+        orig_flags = M.get_volume_flags
+        M.get_volume_flags = lambda root: M.FILE_READ_ONLY_VOLUME
+        try:
+            check("只读卷标志检测", M.is_volume_readonly(ro_root))
+            refused = False
+            try:
+                win._write_icon_to(ro_entry, make_pil(), M.SHAPE_SQUARE, 0.0, 0,
+                                   (255, 255, 255, 255), None)
+            except PermissionError:
+                refused = True
+            check("只读卷拒绝写入", refused)
+            check("只读卷失败后无 ico", not os.path.exists(
+                os.path.join(ro_root, M.ICON_FILENAME)))
+        finally:
+            M.get_volume_flags = orig_flags
 
         # ---------- 卷身份 / 热插拔 ----------
         root_b = os.path.join(tmp, "drive_b") + os.sep
@@ -227,6 +304,18 @@ def main():
         check("拖动 A 通道改变颜色透明度", dlg.color().alpha() == 64,
               f"-> {dlg.color().alpha()}")
         dlg.close()
+
+        for label, value in (("纯白", "#ffffff"), ("纯黑", "#000000"), ("灰色", "#808080")):
+            hue_dlg = M.ColorPickerDialog(QColor(value), win)
+            hue_dlg.slider_hue.setValue(180)
+            app.processEvents()
+            check(f"{label} 拖色相不弹回 0",
+                  hue_dlg.slider_hue.value() == 180 and hue_dlg._hue_cache == 180,
+                  f"-> slider={hue_dlg.slider_hue.value()} cache={hue_dlg._hue_cache}")
+            check(f"{label} 色相梯度已同步",
+                  abs(hue_dlg.square._hue - 0.5) < 0.02,
+                  f"-> hue={hue_dlg.square._hue}")
+            hue_dlg.close()
 
         old_stroke = QColor(win._stroke_color)
         win._preview_stroke_color(QColor(6, 7, 8, 123))
@@ -403,9 +492,11 @@ def main():
         check("恢复默认取消时不删文件",
               os.path.exists(os.path.join(rroot, M.ICON_FILENAME)), "")
         questions["answer"] = QMessageBox.StandardButton.Yes
+        win._crop_states[re_.identity] = None
         win._restore_icon()
         app.processEvents()
         check("恢复默认需要确认", questions["n"] >= 2, f"-> {questions['n']}")
+        check("恢复默认清理当前裁剪草稿", re_.identity not in win._crop_states)
         check("恢复默认清理自家 ico",
               not os.path.exists(os.path.join(rroot, M.ICON_FILENAME)))
         restored_inf = os.path.join(rroot, M.AUTORUN_FILENAME)
@@ -517,6 +608,80 @@ def main():
         check("多选各盘使用各自图片", c1[2] > c1[0] and c2[0] > c2[2],
               f"-> {c1} / {c2}")
 
+        # ---------- 多选：当前焦点盘无图、另一目标盘有图 ----------
+        d_no = M.DriveEntry("D6", os.path.join(tmp, "d6") + os.sep,
+                            M.DRIVE_REMOVABLE, "无图", "NTFS", 1, 1)
+        e_img = M.DriveEntry("E6", os.path.join(tmp, "e6") + os.sep,
+                             M.DRIVE_REMOVABLE, "有图", "NTFS", 1, 1)
+        os.makedirs(d_no.root, exist_ok=True)
+        os.makedirs(e_img.root, exist_ok=True)
+        M.scan_drives = lambda: [d_no, e_img]
+        win._drives = [d_no, e_img]
+        win.drive_list.clear()
+        win.drive_list.addItem("D6: 无图")
+        win.drive_list.addItem("E6: 有图")
+        win.drive_list.setCurrentRow(1)
+        win._load_image(img_path)
+        win._save_crop_state()
+        win.drive_list.setCurrentRow(0)
+        win.drive_list.item(1).setSelected(True)
+        app.processEvents()
+        check("预览态多选有图盘时应用按钮可用", win.btn_apply.isEnabled())
+        messages = []
+        info_stub = M.QMessageBox.information
+        M.QMessageBox.information = staticmethod(
+            lambda *a, **k: messages.append(a[2] if len(a) > 2 else ""))
+        try:
+            win._apply_icon()
+            app.processEvents()
+        finally:
+            M.QMessageBox.information = info_stub
+        check("当前预览态不阻断其他目标盘",
+              os.path.exists(os.path.join(e_img.root, M.ICON_FILENAME)),
+              f"-> D6/E6")
+        check("无图目标盘不产生 ico",
+              not os.path.exists(os.path.join(d_no.root, M.ICON_FILENAME)))
+        check("无图目标盘报告未挂载图片",
+              any("没有挂载图片" in m and "D6" in m for m in messages),
+              f"-> {messages}")
+
+        # ---------- 当前焦点盘写入失败时保留裁剪草稿 ----------
+        fail_entry = M.DriveEntry("F6", os.path.join(tmp, "f6") + os.sep,
+                                  M.DRIVE_REMOVABLE, "失败盘", "NTFS", 1, 1)
+        os.makedirs(fail_entry.root, exist_ok=True)
+        M.scan_drives = lambda: [fail_entry]
+        win._drives = [fail_entry]
+        win.drive_list.clear()
+        win.drive_list.addItem("F6: 失败盘")
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win._save_crop_state()
+        fail_state = win._crop_states.get(fail_entry.identity)
+
+        def fail_write(*_args, **_kwargs):
+            raise PermissionError("mock readonly")
+
+        orig_write = win._write_icon_to
+        win._write_icon_to = fail_write
+        try:
+            win._apply_icon()
+            app.processEvents()
+        finally:
+            win._write_icon_to = orig_write
+        check("写入失败保留当前盘草稿",
+              fail_state is not None
+              and win._crop_states.get(fail_entry.identity) is not None
+              and win.cropper.has_image())
+
+        # ---------- 刷新清理不在当前盘列表中的幽灵状态 ----------
+        win._drives = [fail_entry]
+        win._current = fail_entry
+        win._crop_states["Z:GHOST"] = None
+        win._crop_states[fail_entry.identity] = fail_state
+        win._refresh_drives(save_current=False)
+        app.processEvents()
+        check("刷新清理幽灵裁剪状态", "Z:GHOST" not in win._crop_states)
+
         # ---------- 空盘 UI 复位 ----------
         M.scan_drives = lambda: []
         win._refresh_drives()
@@ -531,6 +696,7 @@ def main():
         M.QMessageBox.information = orig_info
         M.QMessageBox.warning = orig_warn
         M.QMessageBox.question = orig_q
+        M.MainWindow._delete_registry = orig_delete_registry
         M.QFileDialog.getExistingDirectory = orig_dir if "orig_dir" in locals() else M.QFileDialog.getExistingDirectory
         shutil.rmtree(tmp, ignore_errors=True)
         results = {"checks": RESULTS, "tmp_exists": os.path.exists(tmp)}

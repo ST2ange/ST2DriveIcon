@@ -48,7 +48,6 @@ import shutil
 import subprocess
 import sys
 import time
-import traceback
 from ctypes import wintypes
 from dataclasses import dataclass
 from io import BytesIO
@@ -62,7 +61,7 @@ Signal = None
 try:  # 首选 PySide6
     import PySide6  # noqa: F401
     from PySide6.QtCore import (
-        QBuffer, QByteArray, QFileInfo, QIODevice, QPoint, QPointF, QRect,
+        QFileInfo, QPointF, QRect,
         QLibraryInfo, QRectF, QSettings, QSize, Qt, QTimer, QTranslator, QUrl,
         Signal as _Signal,
     )
@@ -74,10 +73,10 @@ try:  # 首选 PySide6
     from PySide6.QtWidgets import (
         QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
         QComboBox, QDialog, QFileDialog, QFileIconProvider, QFrame, QGridLayout,
-        QGroupBox, QHBoxLayout, QLabel,
+        QHBoxLayout, QLabel,
         QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
         QLayout, QProgressBar, QPushButton, QScrollArea,
-        QSizePolicy, QSlider, QSpacerItem, QSplitter, QStyle,
+        QSizePolicy, QSlider, QStyle,
         QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
     )
     Signal = _Signal
@@ -85,7 +84,7 @@ try:  # 首选 PySide6
 except ImportError:  # 回退 PyQt6
     import PyQt6  # noqa: F401
     from PyQt6.QtCore import (
-        QBuffer, QByteArray, QFileInfo, QIODevice, QPoint, QPointF, QRect,
+        QFileInfo, QPointF, QRect,
         QLibraryInfo, QRectF, QSettings, QSize, Qt, QTimer, QTranslator, QUrl,
         pyqtSignal,
     )
@@ -97,10 +96,10 @@ except ImportError:  # 回退 PyQt6
     from PyQt6.QtWidgets import (
         QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
         QComboBox, QDialog, QFileDialog, QFileIconProvider, QFrame, QGridLayout,
-        QGroupBox, QHBoxLayout, QLabel,
+        QHBoxLayout, QLabel,
         QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
         QLayout, QProgressBar, QPushButton, QScrollArea,
-        QSizePolicy, QSlider, QSpacerItem, QSplitter, QStyle,
+        QSizePolicy, QSlider, QStyle,
         QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget,
     )
     Signal = pyqtSignal
@@ -152,6 +151,7 @@ FILE_ATTRIBUTE_HIDDEN = 0x02
 FILE_ATTRIBUTE_SYSTEM = 0x04
 FILE_ATTRIBUTE_ARCHIVE = 0x20
 FILE_ATTRIBUTE_NORMAL = 0x80
+FILE_READ_ONLY_VOLUME = 0x00080000
 
 SHCNE_ASSOCCHANGED = 0x08000000
 SHCNE_UPDATEDIR = 0x00001000
@@ -195,7 +195,41 @@ def app_icon() -> "QIcon":
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
-user32 = ctypes.WinDLL("user32", use_last_error=True)
+
+# 显式声明 Win32 签名，避免 64 位下默认 c_int 的截断/可变参数误判。
+kernel32.GetLogicalDriveStringsW.argtypes = [wintypes.DWORD, wintypes.LPWSTR]
+kernel32.GetLogicalDriveStringsW.restype = wintypes.DWORD
+kernel32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+kernel32.GetDriveTypeW.restype = wintypes.UINT
+kernel32.GetVolumeInformationW.argtypes = [
+    wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+    wintypes.LPDWORD, wintypes.LPDWORD, wintypes.LPDWORD,
+    wintypes.LPWSTR, wintypes.DWORD,
+]
+kernel32.GetVolumeInformationW.restype = wintypes.BOOL
+kernel32.GetDiskFreeSpaceExW.argtypes = [
+    wintypes.LPCWSTR,
+    ctypes.POINTER(ctypes.c_ulonglong),
+    ctypes.POINTER(ctypes.c_ulonglong),
+    ctypes.POINTER(ctypes.c_ulonglong),
+]
+kernel32.GetDiskFreeSpaceExW.restype = wintypes.BOOL
+kernel32.SetFileAttributesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
+kernel32.SetFileAttributesW.restype = wintypes.BOOL
+kernel32.SetVolumeLabelW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+kernel32.SetVolumeLabelW.restype = wintypes.BOOL
+
+shell32.IsUserAnAdmin.argtypes = []
+shell32.IsUserAnAdmin.restype = wintypes.BOOL
+shell32.ShellExecuteW.argtypes = [
+    wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR,
+    wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int,
+]
+shell32.ShellExecuteW.restype = wintypes.HINSTANCE
+shell32.SHChangeNotify.argtypes = [
+    wintypes.LONG, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p,
+]
+shell32.SHChangeNotify.restype = None
 
 
 def is_admin() -> bool:
@@ -217,7 +251,7 @@ def relaunch_as_admin() -> bool:
             script = os.path.abspath(sys.argv[0])
             params = subprocess.list2cmdline([script] + sys.argv[1:])
         rc = shell32.ShellExecuteW(None, "runas", exe, params, None, 1)
-        return rc > 32
+        return int(rc or 0) > 32
     except Exception:
         return False
 
@@ -254,6 +288,24 @@ def get_volume_info(root: str) -> Tuple[str, str, str]:
     if not ok:
         return "", "", ""
     return label.value, fs.value, f"{serial.value:08X}"
+
+
+def get_volume_flags(root: str) -> int:
+    """返回卷文件系统标志；无法读取时返回 0。"""
+    label = ctypes.create_unicode_buffer(261)
+    fs = ctypes.create_unicode_buffer(261)
+    serial = wintypes.DWORD(0)
+    maxlen = wintypes.DWORD(0)
+    flags = wintypes.DWORD(0)
+    ok = kernel32.GetVolumeInformationW(
+        ctypes.c_wchar_p(root), label, 261, ctypes.byref(serial),
+        ctypes.byref(maxlen), ctypes.byref(flags), fs, 261,
+    )
+    return int(flags.value) if ok else 0
+
+
+def is_volume_readonly(root: str) -> bool:
+    return bool(get_volume_flags(root) & FILE_READ_ONLY_VOLUME)
 
 
 def get_disk_space(root: str) -> Tuple[int, int]:
@@ -622,10 +674,11 @@ def pil_to_qpixmap(img: Image.Image) -> QPixmap:
 
 def compose_frame(base: Image.Image, frame_w: int, frame_h: int, scale_ref: int,
                   shape: str, radius_percent: float, stroke_px: int,
-                  stroke_color, shadow) -> Image.Image:
+                  stroke_color, shadow, dynamic_shadow: bool = True) -> Image.Image:
     """把裁剪结果合成为一张图标帧：蒙版 -> 描边 -> 阴影，尺寸为 frame_w x frame_h。
 
     scale_ref 是描边/阴影的基准尺寸（通常为 256），用于把参数换算到当前帧。
+    dynamic_shadow=False 保留旧版固定 6% 边距行为，供既有兼容性断言使用。
     """
     # 开阴影时按短边留固定比例空间；不留 1px 的“假边距”
     use_shadow = bool(shadow) and min(frame_w, frame_h) >= SHADOW_MIN_SIZE
@@ -633,6 +686,11 @@ def compose_frame(base: Image.Image, frame_w: int, frame_h: int, scale_ref: int,
     if use_shadow:
         margin = int(round(min(frame_w, frame_h) * SHADOW_MARGIN))
         margin = max(0, min(margin, min(frame_w, frame_h) // 3))
+        # 大距离/大模糊会超出 6% 边距；大图才需要动态放宽，避免小图标被挤得不可用。
+        dist, _ang, _op, blur_px = shadow
+        if dynamic_shadow and min(frame_w, frame_h) >= 64 and (dist > 20 or blur_px > 12):
+            needed = int(round(dist + blur_px * 2.0 + 2))
+            margin = max(margin, min(needed, min(frame_w, frame_h) // 3))
 
     aw = max(8, frame_w - margin * 2)
     ah = max(8, frame_h - margin * 2)
@@ -663,6 +721,7 @@ def save_multi_size_ico(
     stroke_px: int = 0,
     stroke_color=(255, 255, 255),
     shadow=None,
+    dynamic_shadow: bool = True,
 ) -> None:
     """生成 7 个层级的 ICO。帧尺寸跟随裁剪宽高比（不强制正方形）。"""
     base = img.convert("RGBA")
@@ -682,7 +741,8 @@ def save_multi_size_ico(
             fw = max(8, int(round(s_len * aspect)))
 
         frame = compose_frame(
-            base, fw, fh, s_len, shape, radius_percent, stroke_px, stroke_color, shadow
+            base, fw, fh, s_len, shape, radius_percent, stroke_px, stroke_color,
+            shadow, dynamic_shadow,
         )
 
         buf = BytesIO()
@@ -781,15 +841,19 @@ def apply_stroke(img: Image.Image, shape: str, radius_percent: float,
     art = img.resize((iw, ih), Image.Resampling.LANCZOS)
     art.putalpha(ImageChops.multiply(art.getchannel("A"), inner_mask))
 
-    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    out.paste(art, (pad, pad), art)
+    art_canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    art_canvas.paste(art, (pad, pad), art)
 
     rgba = tuple(color)
     if len(rgba) == 3:
         rgba = rgba + (255,)
-    layer = Image.new("RGBA", (w, h), rgba)
-    out.paste(layer, (0, 0), band)
+    # 独立纯色层：band 决定形状覆盖范围，颜色 A 决定描边不透明度。
+    # 用 alpha_composite 而不是 paste，避免半透明描边与抗锯齿内边缘叠加时发黑/偏色。
+    stroke_alpha = band.point(lambda v: int(round(v * rgba[3] / 255.0)))
+    stroke_layer = Image.new("RGBA", (w, h), rgba[:3] + (0,))
+    stroke_layer.putalpha(stroke_alpha)
 
+    out = Image.alpha_composite(art_canvas, stroke_layer)
     out.putalpha(ImageChops.multiply(out.getchannel("A"), full))
     return out
 
@@ -2201,11 +2265,12 @@ class ColorSquare(QWidget):
         if emit:
             self.colorChanged.emit(self.color())
 
-    def set_hue(self, hue_deg: float) -> None:
+    def set_hue(self, hue_deg: float, emit: bool = True) -> None:
         self._hue = max(0.0, min(1.0, hue_deg / 359.0))
         self._rebuild_if_needed()
         self.update()
-        self.colorChanged.emit(self.color())
+        if emit:
+            self.colorChanged.emit(self.color())
 
     def set_alpha_value(self, alpha: int) -> None:
         self._alpha = max(0, min(255, int(alpha)))
@@ -2416,6 +2481,8 @@ class ColorPickerDialog(QDialog):
         self.setMinimumWidth(460)
         self._color = QColor(color)
         self._screen_backup = QColor(color)
+        h, _s, _v, _a = self._color.getHsvF()
+        self._hue_cache = int(round(h * 359)) if h >= 0 else 0
         self._picker = None
 
         layout = QVBoxLayout(self)
@@ -2502,10 +2569,10 @@ class ColorPickerDialog(QDialog):
 
     def _sync_controls(self) -> None:
         h, s, v, a = self._color.getHsvF()
-        if h < 0:
-            h = 0.0
+        if h >= 0:
+            self._hue_cache = int(round(h * 359))
         for slider, value in (
-            (self.slider_hue, int(round(h * 359))),
+            (self.slider_hue, self._hue_cache),
             (self.slider_alpha, self._color.alpha()),
         ):
             slider.blockSignals(True)
@@ -2529,6 +2596,9 @@ class ColorPickerDialog(QDialog):
         self._emit_preview()
 
     def _on_hue_changed(self, value: int) -> None:
+        self._hue_cache = value
+        # 纯白/纯黑时 Qt 会返回 h=-1；先强制更新色块梯度，避免滑块被同步回 0。
+        self.square.set_hue(value, emit=False)
         c = QColor(self._color)
         c.setHsv(value, c.saturation(), c.value(), c.alpha())
         self._color = c
@@ -2727,6 +2797,7 @@ class MainWindow(QMainWindow):
         self._drive_delegate = DriveRowDelegate(self.drive_list)
         self.drive_list.setItemDelegate(self._drive_delegate)
         self.drive_list.currentRowChanged.connect(self._on_drive_selected)
+        self.drive_list.itemSelectionChanged.connect(self._update_apply_enabled)
         self.drive_list.imageDropped.connect(self._on_image_dropped)
         left_layout.addWidget(self.drive_list, 1)
 
@@ -3010,39 +3081,61 @@ class MainWindow(QMainWindow):
 
     # ---------- 盘符
 
-    def _refresh_drives(self) -> None:
-        keep_identity = self._current.identity if self._current else None
-        self.drive_list.clear()
+    def _refresh_drives(self, save_current: bool = True) -> None:
+        old_current = self._current
+        keep_identity = old_current.identity if old_current else None
+        # clear() 会触发 currentRowChanged(-1)，旧实现会在这里把刚清理的草稿又写回去。
+        # 用 blockSignals 隔离清空/重建过程，再显式调用一次 _on_drive_selected。
+        if save_current and old_current is not None:
+            self._save_crop_state()
+
+        self.drive_list.blockSignals(True)
         try:
-            self._drives = scan_drives()
-        except Exception:
-            self._drives = []
-        if not self._drives:
-            item = QListWidgetItem("未检测到可用磁盘")
-            item.setFlags(Qt.ItemFlag.NoItemFlags)
-            self.drive_list.addItem(item)
-            self._current = None
-            self._reset_drive_ui()
-            self.lbl_drive_info.setText("请插入 U 盘后点击「刷新盘符」")
-            self.statusBar().showMessage("未检测到可用磁盘")
-            return
+            self.drive_list.clear()
+            try:
+                self._drives = scan_drives()
+            except Exception:
+                self._drives = []
 
-        for d in self._drives:
-            mark = " ★" if d.is_removable else ""
-            has_icon = " · 自定义" if drive_has_custom_icon(d.letter, d.root) else ""
-            text = f"{d.letter}:  {d.label or '无卷标'}{mark}\n{d.type_text} · {human_size(d.total)}{has_icon}"
-            item = QListWidgetItem(text)
-            item.setSizeHint(QSize(0, 52))
-            self.drive_list.addItem(item)
+            valid_identities = {d.identity for d in self._drives}
+            for identity in list(self._crop_states):
+                if identity not in valid_identities:
+                    self._crop_states.pop(identity, None)
 
-        target_row = 0
-        if keep_identity:
-            for idx, d in enumerate(self._drives):
-                if d.identity == keep_identity:
-                    target_row = idx
-                    break
-        self.drive_list.setCurrentRow(target_row)
-        self.statusBar().showMessage(f"检测到 {len(self._drives)} 个磁盘")
+            if not self._drives:
+                item = QListWidgetItem("未检测到可用磁盘")
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.drive_list.addItem(item)
+                self._current = None
+                self._reset_drive_ui()
+                self.lbl_drive_info.setText("请插入 U 盘后点击「刷新盘符」")
+                self.statusBar().showMessage("未检测到可用磁盘")
+                return
+
+            for d in self._drives:
+                mark = " ★" if d.is_removable else ""
+                has_icon = " · 自定义" if drive_has_custom_icon(d.letter, d.root) else ""
+                text = f"{d.letter}:  {d.label or '无卷标'}{mark}\n{d.type_text} · {human_size(d.total)}{has_icon}"
+                item = QListWidgetItem(text)
+                item.setSizeHint(QSize(0, 52))
+                self.drive_list.addItem(item)
+
+            target_row = 0
+            if keep_identity:
+                for idx, d in enumerate(self._drives):
+                    if d.identity == keep_identity:
+                        target_row = idx
+                        break
+
+            if keep_identity not in valid_identities:
+                self._current = None
+            self.drive_list.setCurrentRow(target_row)
+        finally:
+            self.drive_list.blockSignals(False)
+
+        if self._drives:
+            self._on_drive_selected(self.drive_list.currentRow())
+            self.statusBar().showMessage(f"检测到 {len(self._drives)} 个磁盘")
 
     def _reset_drive_ui(self) -> None:
         """清空所有与当前磁盘相关的 UI，避免拔盘/空列表后残留。"""
@@ -3059,6 +3152,21 @@ class MainWindow(QMainWindow):
         self.btn_reset_crop.setEnabled(False)
         self.btn_export.setEnabled(True)
         self._update_radius_enabled()
+        self._update_apply_enabled()
+
+    def _update_apply_enabled(self) -> None:
+        """当前图或任一选中盘有草稿时可应用；D 预览 + E 已挂图的多选场景不能被禁用。"""
+        if not hasattr(self, "btn_apply"):
+            return
+        enabled = self.cropper.has_image()
+        if not enabled:
+            for item in self.drive_list.selectedItems():
+                row = self.drive_list.row(item)
+                if 0 <= row < len(self._drives):
+                    if self._crop_states.get(self._drives[row].identity) is not None:
+                        enabled = True
+                        break
+        self.btn_apply.setEnabled(enabled)
 
     def _on_drive_selected(self, row: int) -> None:
         if row < 0 or row >= len(self._drives):
@@ -3091,6 +3199,7 @@ class MainWindow(QMainWindow):
         if not same and self._restore_crop_state(d):
             return
         if same and self.cropper.has_image():
+            self._update_apply_enabled()
             return
         self._show_drive_preview(d, status)
 
@@ -3161,6 +3270,7 @@ class MainWindow(QMainWindow):
         self.btn_cancel.setEnabled(True)
         self._update_previews()
         self.cropper.setFocus()
+        self._update_apply_enabled()
         self.statusBar().showMessage(f"{entry.letter}: 继续编辑未保存的裁剪")
         return True
 
@@ -3249,6 +3359,7 @@ class MainWindow(QMainWindow):
             smooth = Qt.TransformationMode.SmoothTransformation
             self.preview_256.setPixmap(pm.scaled(176, 176, keep, smooth))
         self._sync_shape_label()
+        self._update_apply_enabled()
 
     # ---------- 图片导入
 
@@ -3297,6 +3408,7 @@ class MainWindow(QMainWindow):
                 f"已导入 {os.path.basename(path)} · {img.width()}×{img.height()}"
             )
             self._update_previews()
+            self._update_apply_enabled()
         except Exception as exc:
             self._warn("图片无法读取", f"文件可能已损坏或格式不受支持。\n\n{exc}")
 
@@ -3608,6 +3720,8 @@ class MainWindow(QMainWindow):
 
         if not os.access(root, os.W_OK):
             raise PermissionError(f"{entry.letter}: 处于只读或写保护状态")
+        if is_volume_readonly(root):
+            raise PermissionError(f"{entry.letter}: 该卷标记为只读（FILE_READ_ONLY_VOLUME）")
 
         if entry.serial:
             _label, _fs, current_serial = get_volume_info(root)
@@ -3701,21 +3815,19 @@ class MainWindow(QMainWindow):
     def _render_crop_state(self, state: dict):
         """用暂存的裁剪态渲染源图；临时切换 cropper，渲染后恢复当前状态。"""
         original = self.cropper.get_state()
-        if original is None:
-            return None
         try:
             self.cropper.blockSignals(True)
             self.cropper.set_state(state)
             return self.cropper.cropped_pil(512, apply_mask=False)
         finally:
-            self.cropper.set_state(original)
+            if original is None:
+                # 当前焦点盘可能是无图预览态；渲染完目标盘后不能把目标图留在画布上。
+                self.cropper.show_preview(None, "", "")
+            else:
+                self.cropper.set_state(original)
             self.cropper.blockSignals(False)
 
     def _apply_icon(self) -> None:
-        if not self.cropper.has_image():
-            self._warn("未导入图片", "请先选择或拖入一张图片。")
-            return
-
         target_rows = sorted({
             self.drive_list.row(item) for item in self.drive_list.selectedItems()
         })
@@ -3732,13 +3844,25 @@ class MainWindow(QMainWindow):
                         targets.append(d)
             if not targets and self._current is not None:
                 targets = [self._current]
+
+        # 先把当前编辑态落到暂存表，再用“目标盘状态”判断是否有图，
+        # 不能因为当前焦点盘恰好是预览态就误拦截另一块已挂图的目标盘。
+        self._save_crop_state()
         if not targets:
             self._warn("未选择磁盘", "请先在左侧选择一个或多个目标磁盘。")
             return
+        has_any_image = any(
+            self._crop_states.get(d.identity) is not None for d in targets
+        ) or self.cropper.has_image()
+        if not has_any_image:
+            self._warn("未导入图片", "目标磁盘都没有挂载图片，请先选择或拖入一张图片。")
+            return
 
-        # 当前编辑中的盘先落盘到暂存态，之后每个盘使用自己的图片/裁剪
-        self._save_crop_state()
-
+        current_identity = self._current.identity if self._current is not None else None
+        current_had_state = (
+            current_identity is not None
+            and self._crop_states.get(current_identity) is not None
+        )
         stroke_px, stroke_color = self._stroke_params()
         shape = self.cropper.shape()
         radius = self.slider_radius.value() / 100.0
@@ -3771,16 +3895,21 @@ class MainWindow(QMainWindow):
             except Exception as exc:
                 failed.append(f"{d.letter}: {exc}")
 
-        # 所有盘写完后统一通知 Shell / 重建一次图标缓存
+        # 所有盘写完后统一通知 Shell / 重建一次图标缓存。
+        # save_current=False：此时成功盘的状态已主动 pop，不能让 refresh 的信号回存草稿。
         for d, _info in ok:
             refresh_shell(d.letter, rebuild_cache=False)
         if ok:
             run_ie4uinit()
 
-        self._refresh_drives()
-        if self._current is not None:
-            self._crop_states.pop(self._current.identity, None)
+        self._refresh_drives(save_current=False)
+        current_ok = current_identity is not None and any(
+            d.identity == current_identity for d, _info in ok
+        )
+        if self._current is not None and (current_ok or not current_had_state):
+            # 写入成功，或当前盘本来没有草稿：回到该盘图标预览。
             self._show_drive_preview(self._current)
+        # 当前盘写入失败且原本有草稿：保留 cropper 和 _crop_states，继续编辑。
 
         if len(targets) == 1 and len(ok) == 1:
             d, info = ok[0]
@@ -4031,8 +4160,7 @@ class MainWindow(QMainWindow):
 
             refresh_shell(d.letter)
             self._crop_states.pop(d.identity, None)
-            self._refresh_drives()
-            self._crop_states.pop(d.identity, None)
+            self._refresh_drives(save_current=False)
             self._show_drive_preview(d)
             self.statusBar().showMessage(f"{d.letter}: 已恢复默认图标")
 
