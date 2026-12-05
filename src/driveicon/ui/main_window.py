@@ -1,0 +1,1651 @@
+# -*- coding: utf-8 -*-
+"""主窗口：UI 编排、每盘状态、应用/导出/恢复。"""
+import glob
+import html
+import logging
+import os
+import shutil
+import time
+from typing import List, Optional, Tuple
+from PIL import Image
+from ..qt_compat import *
+from ..constants import *
+from ..models import *
+from ..win32_api import *
+from ..win32_api import _read_autorun_text
+from .. import win32_api as win32
+from ..imaging import *
+from .theme import *
+from .widgets import *
+from .color_picker import *
+from .cropper import *
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.dark = detect_dark_mode()
+        self.theme = THEME_DARK if self.dark else THEME_LIGHT
+        self.theme_mode = "auto"                     # auto / dark / light
+        self._stroke_color = QColor(255, 255, 255)
+        self._separators: list = []
+        self._shadow_sliders: list = []
+        self._shadow_widgets: list = []
+        self._stroke_widgets: list = []
+
+        self.setWindowTitle(f"{APP_NAME}  v{APP_VERSION}   ·   {APP_AUTHOR}")
+        icon = app_icon()
+        if not icon.isNull():
+            self.setWindowIcon(icon)
+        self.resize(1280, 800)
+        self.setMinimumSize(1200, 720)
+        self.setAcceptDrops(True)
+
+        self._drives: List[DriveEntry] = []
+        self._current: Optional[DriveEntry] = None
+        self._crop_states: dict = {}      # 卷身份 -> 未保存的裁剪态
+
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.setInterval(30)
+        self._preview_timer.timeout.connect(self._update_previews)
+
+        self._settings = QSettings("ST2ange", "DriveIconStudio")
+
+        self._build_ui()
+        self.setStyleSheet(build_stylesheet(self.theme))
+        self._load_settings()
+        self._connect_system_theme()
+        self._refresh_drives()
+
+    def _load_settings(self) -> None:
+        mode = str(self._settings.value("theme_mode", "auto"))
+        if mode not in ("auto", "dark", "light"):
+            mode = "auto"
+        self.theme_mode = mode
+        index = {"auto": 0, "dark": 1, "light": 2}[mode]
+        self.cmb_theme.blockSignals(True)
+        self.cmb_theme.setCurrentIndex(index)
+        self.cmb_theme.blockSignals(False)
+        self._apply_theme()
+        geometry = self._settings.value("geometry")
+        if geometry is not None:
+            try:
+                self.restoreGeometry(geometry)
+            except Exception:
+                pass
+
+    def _connect_system_theme(self) -> None:
+        try:
+            hints = QGuiApplication.styleHints()
+            if hasattr(hints, "colorSchemeChanged"):
+                hints.colorSchemeChanged.connect(self._on_system_scheme_changed)
+        except Exception:
+            pass
+
+    def _on_system_scheme_changed(self, *_args) -> None:
+        if self.theme_mode == "auto":
+            self._apply_theme()
+
+    def closeEvent(self, event):
+        try:
+            self._settings.setValue("theme_mode", self.theme_mode)
+            self._settings.setValue("geometry", self.saveGeometry())
+            self._settings.sync()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
+    # ---------- UI 构建
+
+    def _build_ui(self) -> None:
+        root = QWidget()
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(20, 18, 20, 14)
+        outer.setSpacing(16)
+
+        # 顶部标题栏
+        header = QHBoxLayout()
+        title_box = QVBoxLayout()
+        title_box.setSpacing(3)
+
+        title_row = QHBoxLayout()
+        title_row.setSpacing(9)
+        lbl_title = QLabel(APP_NAME)
+        lbl_title.setObjectName("Title")
+        title_row.addWidget(lbl_title)
+
+        self.lbl_badge = QLabel()
+        self.lbl_badge.setObjectName("AuthorBadge")
+        self.lbl_badge.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_badge.setText(
+            'ST2ange | <span style="color:#4c8dff; font-weight:600;">大肥鱼</span>'
+        )
+        title_row.addWidget(self.lbl_badge)
+        title_row.addStretch(1)
+        title_box.addLayout(title_row)
+
+        lbl_sub = QLabel("选择磁盘 · 导入图片 · 拖拽裁剪 · 一键应用")
+        lbl_sub.setObjectName("Subtitle")
+        title_box.addWidget(lbl_sub)
+
+        header.addLayout(title_box)
+        header.addStretch(1)
+
+        self.lbl_admin = QLabel()
+        header.addWidget(self.lbl_admin)
+
+        self.cmb_theme = FlatComboBox()
+        self.cmb_theme.addItems(["跟随系统", "深色", "浅色"])
+        self.cmb_theme.setFixedWidth(98)
+        self.cmb_theme.setToolTip("界面配色")
+        self.cmb_theme.currentIndexChanged.connect(self._on_theme_changed)
+        header.addWidget(self.cmb_theme)
+
+        btn_refresh = QPushButton("刷新盘符")
+        btn_refresh.clicked.connect(self._refresh_drives)
+        header.addWidget(btn_refresh)
+        outer.addLayout(header)
+
+        # 主体三栏
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        outer.addLayout(body, 1)
+
+        # 左：盘符列表
+        left_card = QFrame()
+        left_card.setObjectName("Card")
+        left_layout = QVBoxLayout(left_card)
+        left_layout.setContentsMargins(16, 16, 16, 20)
+        left_layout.setSpacing(12)
+        lbl_left = QLabel("目标磁盘　·　Ctrl/Shift 多选")
+        lbl_left.setObjectName("SectionTitle")
+        left_layout.addWidget(lbl_left)
+
+        self.drive_list = DriveListWidget()
+        self.drive_list.setSpacing(2)
+        self.drive_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.drive_list.setToolTip("Ctrl / Shift 可多选多个磁盘，点「确定并应用图标」会一次写入全部选中磁盘；也可以把图片拖到某一行")
+        self._drive_delegate = DriveRowDelegate(self.drive_list)
+        self.drive_list.setItemDelegate(self._drive_delegate)
+        self.drive_list.currentRowChanged.connect(self._on_drive_selected)
+        self.drive_list.itemSelectionChanged.connect(self._update_apply_enabled)
+        self.drive_list.imageDropped.connect(self._on_image_dropped)
+        left_layout.addWidget(self.drive_list, 1)
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setFixedHeight(1)
+        sep.setStyleSheet(f"background: {self.theme['border']}; border: none;")
+        self._separators.append(sep)
+        left_layout.addWidget(sep)
+
+        self.lbl_drive_info = QLabel("未选择磁盘")
+        self.lbl_drive_info.setObjectName("Subtitle")
+        self.lbl_drive_info.setWordWrap(True)
+        self.lbl_drive_info.setMinimumHeight(148)
+        self.lbl_drive_info.setAlignment(
+            Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
+        )
+        left_layout.addWidget(self.lbl_drive_info)
+
+        self.usage_bar = QProgressBar()
+        self.usage_bar.setFixedHeight(6)
+        self.usage_bar.setTextVisible(False)
+        self.usage_bar.setRange(0, 1000)
+        self.usage_bar.setValue(0)
+        left_layout.addWidget(self.usage_bar)
+
+        sep2 = QFrame()
+        sep2.setFrameShape(QFrame.Shape.HLine)
+        sep2.setFixedHeight(1)
+        sep2.setStyleSheet(f"background: {self.theme['border']}; border: none;")
+        self._separators.append(sep2)
+        left_layout.addWidget(sep2)
+
+        lbl_rename = QLabel("磁盘名称")
+        lbl_rename.setObjectName("SectionTitle")
+        left_layout.addWidget(lbl_rename)
+
+        rename_row = QHBoxLayout()
+        rename_row.setSpacing(6)
+        self.edit_label = QLineEdit()
+        self.edit_label.setPlaceholderText("输入新名称")
+        self.edit_label.setMaxLength(32)
+        self.edit_label.returnPressed.connect(self._rename_drive)
+        rename_row.addWidget(self.edit_label, 1)
+        self.btn_rename = QPushButton("改名")
+        self.btn_rename.setFixedWidth(58)
+        self.btn_rename.clicked.connect(self._rename_drive)
+        self.btn_rename.setEnabled(False)
+        rename_row.addWidget(self.btn_rename)
+        left_layout.addLayout(rename_row)
+
+        self.lbl_rename_hint = QLabel("名称写在磁盘内部，换电脑依然显示")
+        self.lbl_rename_hint.setObjectName("Subtitle")
+        self.lbl_rename_hint.setWordWrap(True)
+        left_layout.addWidget(self.lbl_rename_hint)
+
+        left_card.setFixedWidth(330)
+        body.addWidget(left_card)
+
+        # 中：裁剪区
+        center_card = QFrame()
+        center_card.setObjectName("Card")
+        center_layout = QVBoxLayout(center_card)
+        center_layout.setContentsMargins(14, 14, 14, 14)
+        center_layout.setSpacing(10)
+
+        center_head = QHBoxLayout()
+        lbl_mid = QLabel("裁剪区域 · 1:1")
+        lbl_mid.setObjectName("SectionTitle")
+        center_head.addWidget(lbl_mid)
+        center_head.addStretch(1)
+        self.btn_pick = QPushButton("选择图片")
+        self.btn_pick.clicked.connect(self._pick_image)
+        center_head.addWidget(self.btn_pick)
+        self.btn_reset_crop = QPushButton("重置裁剪")
+        self.btn_reset_crop.clicked.connect(self._reset_crop_clicked)
+        self.btn_reset_crop.setEnabled(False)
+        center_head.addWidget(self.btn_reset_crop)
+
+        self.btn_cancel = QPushButton("取消编辑")
+        self.btn_cancel.clicked.connect(self._cancel_edit)
+        self.btn_cancel.setEnabled(False)
+        self.btn_cancel.setToolTip("放弃当前裁剪，回到该磁盘的图标预览（Esc）")
+        center_head.addWidget(self.btn_cancel)
+
+        center_head.addSpacing(6)
+        self.chk_lock = QCheckBox("锁定 1:1")
+        self.chk_lock.setChecked(True)
+        self.chk_lock.setToolTip("勾选：拖角时保持正方形；取消：可裁成任意长方形")
+        self.chk_lock.toggled.connect(self._on_lock_toggled)
+        center_head.addWidget(self.chk_lock)
+        center_layout.addLayout(center_head)
+
+        # 裁剪形状分段按钮 + 圆角弧度滑块
+        shape_bar = QHBoxLayout()
+        shape_bar.setSpacing(6)
+        shape_bar.setContentsMargins(0, 2, 0, 2)
+        lbl_shape = QLabel("裁剪形状")
+        lbl_shape.setObjectName("SectionTitle")
+        shape_bar.addWidget(lbl_shape)
+
+        self.shape_group = QButtonGroup(self)
+        self.shape_group.setExclusive(True)
+        self._shape_buttons = {}
+        for key in (SHAPE_SQUARE, SHAPE_ROUNDED, SHAPE_CIRCLE):
+            btn = QPushButton(SHAPE_LABELS[key])
+            btn.setCheckable(True)
+            btn.setObjectName("Segment")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setMinimumWidth(64)
+            btn.clicked.connect(lambda _checked=False, k=key: self._on_shape_changed(k))
+            self.shape_group.addButton(btn)
+            self._shape_buttons[key] = btn
+            shape_bar.addWidget(btn)
+        self._shape_buttons[SHAPE_SQUARE].setChecked(True)
+
+        shape_bar.addSpacing(12)
+        self.lbl_radius = QLabel(f"圆角 {DEFAULT_RADIUS_PERCENT}%")
+        self.lbl_radius.setObjectName("Subtitle")
+        self.lbl_radius.setMinimumWidth(64)
+        shape_bar.addWidget(self.lbl_radius)
+
+        self.slider_radius = QSlider(Qt.Orientation.Horizontal)
+        self.slider_radius.setRange(0, 50)
+        self.slider_radius.setValue(DEFAULT_RADIUS_PERCENT)
+        self.slider_radius.setMinimumWidth(110)
+        self.slider_radius.setMaximumWidth(190)
+        self.slider_radius.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.slider_radius.valueChanged.connect(self._on_radius_changed)
+        shape_bar.addWidget(self.slider_radius)
+        shape_bar.addStretch(1)
+
+        self._radius_widgets = (self.lbl_radius, self.slider_radius)
+        center_layout.addLayout(shape_bar)
+
+        self.cropper = ImageCropper()
+        self._sync_shape_label()
+        self.cropper.cropChanged.connect(self._schedule_previews)
+        self.cropper.cancelRequested.connect(self._cancel_edit)
+        self.cropper.applyRequested.connect(self._apply_icon)
+        self.cropper.shapeRequested.connect(self._on_shape_changed)
+
+        center_layout.addWidget(self.cropper, 1)
+
+        self.lbl_hint = QLabel(
+            "拖角缩放　·　Alt 拖角 = 居中缩放　·　Ctrl 拖边 = 对边同步　·　"
+            "Shift 拖角 = 强制正方形　·　1 / 2 / 3 切形状　·　Enter 应用　·　Esc 取消"
+        )
+        self.lbl_hint.setObjectName("HintBar")
+        self.lbl_hint.setWordWrap(True)
+        self.lbl_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        center_layout.addWidget(self.lbl_hint)
+
+        body.addWidget(center_card, 1)
+
+        # 右：预览与应用
+        right_card = QFrame()
+        right_card.setObjectName("Card")
+        right_card_outer = QVBoxLayout(right_card)
+        right_card_outer.setContentsMargins(0, 0, 0, 0)
+        right_card_outer.setSpacing(0)
+
+        right_scroll = QScrollArea()
+        right_scroll.setObjectName("RightScroll")
+        right_scroll.setWidgetResizable(True)
+        right_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        right_scroll.viewport().setObjectName("RightViewport")
+
+        right_inner = QWidget()
+        right_inner.setObjectName("RightInner")
+        right_layout = QVBoxLayout(right_inner)
+        right_layout.setContentsMargins(14, 14, 10, 14)
+        right_layout.setSpacing(10)
+        right_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        right_scroll.setWidget(right_inner)
+        right_card_outer.addWidget(right_scroll, 1)
+
+        # 操作按钮固定在滚动区外，窗口较矮时也不会被滚出视口
+        action_box = QWidget()
+        action_box.setObjectName("ActionBox")
+        action_layout = QVBoxLayout(action_box)
+        action_layout.setContentsMargins(14, 0, 10, 14)
+        action_layout.setSpacing(10)
+        right_card_outer.addWidget(action_box)
+
+        lbl_right = QLabel("效果预览")
+        lbl_right.setObjectName("SectionTitle")
+        right_layout.addWidget(lbl_right)
+
+        self.preview_256 = PreviewBox(176, "256×256 · 大图标")
+        right_layout.addWidget(self.preview_256, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.lbl_shape_state = QLabel("当前形状：方形")
+        self.lbl_shape_state.setObjectName("Subtitle")
+        right_layout.addWidget(self.lbl_shape_state)
+
+        stroke_head = QHBoxLayout()
+        stroke_head.setSpacing(8)
+        self.chk_stroke = QCheckBox("描边")
+        self.chk_stroke.setToolTip("在图标外轮廓内侧加一圈等宽描边")
+        self.chk_stroke.toggled.connect(self._on_stroke_toggled)
+        stroke_head.addWidget(self.chk_stroke)
+        stroke_head.addStretch(1)
+        self.btn_stroke_color = QPushButton()
+        self.btn_stroke_color.setFixedSize(36, 22)
+        self.btn_stroke_color.setToolTip("选择描边颜色")
+        self.btn_stroke_color.setEnabled(False)
+        self.btn_stroke_color.clicked.connect(self._pick_stroke_color)
+        stroke_head.addWidget(self.btn_stroke_color)
+        right_layout.addLayout(stroke_head)
+
+        stroke_row = QHBoxLayout()
+        stroke_row.setSpacing(6)
+        self.slider_stroke = QSlider(Qt.Orientation.Horizontal)
+        self.slider_stroke.setRange(1, 24)
+        self.slider_stroke.setValue(DEFAULT_STROKE)
+        self.slider_stroke.setEnabled(False)
+        self.slider_stroke.valueChanged.connect(self._on_stroke_width_changed)
+        stroke_row.addWidget(self.slider_stroke, 1)
+        self.lbl_stroke = QLabel(f"{DEFAULT_STROKE} px")
+        self.lbl_stroke.setObjectName("Subtitle")
+        self.lbl_stroke.setFixedWidth(40)
+        stroke_row.addWidget(self.lbl_stroke)
+        right_layout.addLayout(stroke_row)
+        self._stroke_widgets = [self.btn_stroke_color, self.slider_stroke, self.lbl_stroke]
+
+        self.chk_shadow = QCheckBox("阴影")
+        self.chk_shadow.setToolTip("在图标下方投影：可调方位、距离、透明度、模糊")
+        self.chk_shadow.toggled.connect(self._on_shadow_toggled)
+        right_layout.addWidget(self.chk_shadow)
+
+        shadow_grid = QGridLayout()
+        shadow_grid.setContentsMargins(0, 0, 0, 0)
+        shadow_grid.setHorizontalSpacing(6)
+        shadow_grid.setVerticalSpacing(2)
+        self.slid_shadow_angle = self._add_shadow_row(shadow_grid, 0, "方位", 0, 359, 45, "°")
+        self.slid_shadow_dist = self._add_shadow_row(shadow_grid, 1, "距离", 0, 40, 8, "px")
+        self.slid_shadow_opacity = self._add_shadow_row(shadow_grid, 2, "透明", 0, 100, 55, "%")
+        self.slid_shadow_blur = self._add_shadow_row(shadow_grid, 3, "模糊", 0, 24, 6, "")
+        right_layout.addLayout(shadow_grid)
+
+        self.chk_registry = QCheckBox("同时写入注册表（仅本地磁盘）")
+        self.chk_registry.setChecked(True)
+        right_layout.addWidget(self.chk_registry)
+
+        right_layout.addStretch(1)
+
+        self.btn_apply = QPushButton("确定并应用图标")
+        self.btn_apply.setObjectName("Primary")
+        self.btn_apply.clicked.connect(self._apply_icon)
+        self.btn_apply.setEnabled(False)
+        action_layout.addWidget(self.btn_apply)
+
+        self.btn_export = QPushButton("导出图片文件")
+        self.btn_export.setEnabled(True)
+        self.btn_export.setToolTip("导出 icon.ico 和 16~256 的 PNG 套装到一个文件夹")
+        self.btn_export.clicked.connect(self._export_ico)
+        action_layout.addWidget(self.btn_export)
+
+        self.btn_restore = QPushButton("恢复默认图标")
+        self.btn_restore.setObjectName("Danger")
+        self.btn_restore.clicked.connect(self._restore_icon)
+        action_layout.addWidget(self.btn_restore)
+
+        self.btn_elevate = QPushButton("以管理员身份重启")
+        self.btn_elevate.clicked.connect(self._elevate)
+        self.btn_elevate.setVisible(not win32.is_admin())
+        action_layout.addWidget(self.btn_elevate)
+
+        right_card.setFixedWidth(300)
+        body.addWidget(right_card)
+
+        self.statusBar().showMessage(f"就绪　·　{APP_NAME} v{APP_VERSION}　·　{APP_AUTHOR}")
+        self._build_status_footer()
+        self._update_admin_badge()
+        self._update_radius_enabled()
+        self._sync_shape_label()
+        self._update_stroke_button()
+        self._apply_theme()
+
+    # ---------- 盘符
+
+    def _refresh_drives(self, save_current: bool = True) -> None:
+        old_current = self._current
+        keep_identity = old_current.identity if old_current else None
+        # clear() 会触发 currentRowChanged(-1)，旧实现会在这里把刚清理的草稿又写回去。
+        # 用 blockSignals 隔离清空/重建过程，再显式调用一次 _on_drive_selected。
+        if save_current and old_current is not None:
+            self._save_crop_state()
+
+        self.drive_list.blockSignals(True)
+        try:
+            self.drive_list.clear()
+            try:
+                self._drives = win32.scan_drives()
+            except Exception:
+                self._drives = []
+
+            valid_identities = {d.identity for d in self._drives}
+            for identity in list(self._crop_states):
+                if identity not in valid_identities:
+                    self._crop_states.pop(identity, None)
+
+            if not self._drives:
+                item = QListWidgetItem("未检测到可用磁盘")
+                item.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.drive_list.addItem(item)
+                self._current = None
+                self._reset_drive_ui()
+                self.lbl_drive_info.setText("请插入 U 盘后点击「刷新盘符」")
+                self.statusBar().showMessage("未检测到可用磁盘")
+                return
+
+            for d in self._drives:
+                mark = " ★" if d.is_removable else ""
+                has_icon = " · 自定义" if drive_has_custom_icon(d.letter, d.root) else ""
+                text = f"{d.letter}:  {d.label or '无卷标'}{mark}\n{d.type_text} · {human_size(d.total)}{has_icon}"
+                item = QListWidgetItem(text)
+                item.setSizeHint(QSize(0, 52))
+                self.drive_list.addItem(item)
+
+            target_row = 0
+            if keep_identity:
+                for idx, d in enumerate(self._drives):
+                    if d.identity == keep_identity:
+                        target_row = idx
+                        break
+
+            if keep_identity not in valid_identities:
+                self._current = None
+            self.drive_list.setCurrentRow(target_row)
+        finally:
+            self.drive_list.blockSignals(False)
+
+        if self._drives:
+            self._on_drive_selected(self.drive_list.currentRow())
+            self.statusBar().showMessage(f"检测到 {len(self._drives)} 个磁盘")
+
+    def _reset_drive_ui(self) -> None:
+        """清空所有与当前磁盘相关的 UI，避免拔盘/空列表后残留。"""
+        self.lbl_drive_info.setText("未选择磁盘")
+        self.cropper.show_preview(None, "", "")
+        self.preview_256.clear()
+        self.usage_bar.setValue(0)
+        self.usage_bar.setToolTip("")
+        self.edit_label.clear()
+        self.edit_label.setEnabled(False)
+        self.btn_rename.setEnabled(False)
+        self.btn_apply.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+        self.btn_reset_crop.setEnabled(False)
+        self.btn_export.setEnabled(True)
+        self._update_radius_enabled()
+        self._update_apply_enabled()
+
+    def _update_apply_enabled(self) -> None:
+        """当前图或任一选中盘有草稿时可应用；D 预览 + E 已挂图的多选场景不能被禁用。"""
+        if not hasattr(self, "btn_apply"):
+            return
+        enabled = self.cropper.has_image()
+        if not enabled:
+            for item in self.drive_list.selectedItems():
+                row = self.drive_list.row(item)
+                if 0 <= row < len(self._drives):
+                    if self._crop_states.get(self._drives[row].identity) is not None:
+                        enabled = True
+                        break
+        self.btn_apply.setEnabled(enabled)
+
+    def _on_drive_selected(self, row: int) -> None:
+        if row < 0 or row >= len(self._drives):
+            self._save_crop_state()
+            self._current = None
+            self._reset_drive_ui()
+            return
+
+        d = self._drives[row]
+        same = self._current is not None and self._current.identity == d.identity
+        if not same:
+            self._save_crop_state()
+
+        self._current = d
+        self.edit_label.setEnabled(True)
+        self.edit_label.setText(d.label)
+        self.btn_rename.setEnabled(True)
+
+        st = custom_icon_status(d.letter, d.root)
+        status = describe_icon_status_from(st)
+        is_custom = bool(st["our_autorun"] or st["autorun_icon"] or st["registry"])
+        color = self.theme["success"] if is_custom else self.theme["text_dim"]
+
+        used = d.total - d.free
+        percent = (used / d.total * 100.0) if d.total else 0.0
+        self.usage_bar.setValue(int(percent * 10))
+        self.usage_bar.setToolTip(f"已用 {human_size(used)} / 共 {human_size(d.total)}")
+        self._render_drive_info(d, st, percent)
+
+        if not same and self._restore_crop_state(d):
+            return
+        if same and self.cropper.has_image():
+            self._update_apply_enabled()
+            return
+        self._show_drive_preview(d, status)
+
+    def _render_drive_info(self, d: DriveEntry, st: dict, percent: Optional[float] = None) -> None:
+        """生成左栏详情；主题切换时也调用它，避免 HTML 颜色停留在旧主题。"""
+        if percent is None:
+            used = d.total - d.free
+            percent = (used / d.total * 100.0) if d.total else 0.0
+        is_custom = bool(st["our_autorun"] or st["autorun_icon"] or st["registry"])
+        color = self.theme["success"] if is_custom else self.theme["text_dim"]
+        has_ico = st["icon_file"]
+        ico_mark = "已写入" if has_ico else "未写入"
+        ico_color = self.theme["success"] if has_ico else self.theme["text_dim"]
+        cfg = []
+        if st["our_autorun"] or st["autorun_icon"]:
+            cfg.append("autorun")
+        if st["registry"]:
+            cfg.append("注册表")
+        cfg_text = " + ".join(cfg) if cfg else "无"
+        label = html.escape(d.label or "（无）")
+        status = describe_icon_status_from(st)
+        self.lbl_drive_info.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_drive_info.setText(
+            f"卷标：{label}<br>"
+            f"类型：{d.type_text}<br>"
+            f"文件系统：{html.escape(d.fs or '未知')}<br>"
+            f"容量：{human_size(d.total)}<br>"
+            f"可用：{human_size(d.free)}（已用 {percent:.1f}%）<br>"
+            f'<span style="color:{color};">图标：{status}</span><br>'
+            f'<span style="color:{ico_color};">图标文件：{ico_mark}</span><br>'
+            f"生效方式：{cfg_text}"
+        )
+
+    def _save_crop_state(self) -> None:
+        """把当前（未保存的）裁剪态挂到对应卷身份上。"""
+        if self._current is None:
+            return
+        state = self.cropper.get_state()
+        if state is None:
+            self._crop_states.pop(self._current.identity, None)
+        else:
+            self._crop_states[self._current.identity] = state
+
+    def _restore_crop_state(self, entry: "DriveEntry") -> bool:
+        """若该卷有暂存的裁剪态，恢复并返回 True。"""
+        state = self._crop_states.get(entry.identity)
+        if state is None:
+            return False
+        # 多选时样式同步：图片/裁剪按盘恢复，形状/弧度沿用当前全局样式
+        state = dict(state)
+        state["shape"] = self.cropper.shape()
+        state["radius"] = self.slider_radius.value() / 100.0
+        self.cropper.set_state(state)
+        shape = self.cropper.shape()
+        btn = self._shape_buttons.get(shape)
+        if btn is not None:
+            btn.setChecked(True)
+        pct = int(round(self.cropper._radius_percent * 100))
+        self.slider_radius.blockSignals(True)
+        self.slider_radius.setValue(pct)
+        self.slider_radius.blockSignals(False)
+        self.lbl_radius.setText(f"圆角 {pct}%")
+        self._sync_shape_label()
+        self._update_radius_enabled()
+        self.btn_reset_crop.setEnabled(True)
+        self.btn_apply.setEnabled(True)
+        self.btn_export.setEnabled(True)
+        self.btn_cancel.setEnabled(True)
+        self._update_previews()
+        self.cropper.setFocus()
+        self._update_apply_enabled()
+        self.statusBar().showMessage(f"{entry.letter}: 继续编辑未保存的裁剪")
+        return True
+
+    def _rename_drive(self) -> None:
+        """修改所选磁盘的卷标（写在磁盘自身，换机有效）。"""
+        if self._current is None:
+            self._warn("未选择磁盘", "请先在左侧选择一个磁盘。")
+            return
+
+        d = self._current
+        if not self._entry_identity_ok(d):
+            self._warn("磁盘已更换", f"{d.letter}: 当前挂载的不是原来那块磁盘，请刷新盘符后重新选择。")
+            self._refresh_drives()
+            return
+        new_label = self.edit_label.text().strip()
+        if new_label == (d.label or ""):
+            self.statusBar().showMessage("名称没有变化")
+            return
+
+        err = validate_label(new_label, d.fs)
+        if err:
+            self._warn("名称不合法", err)
+            return
+
+        if d.drive_type == DRIVE_FIXED:
+            reply = QMessageBox.question(
+                self, "确认改名",
+                f"确定把 {d.letter}: 的名称从「{d.label or '（无）'}」"
+                f"改为「{new_label or '（空）'}」吗？\n\n"
+                "改名不影响磁盘数据，但按卷标识别路径的脚本可能需要调整。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+        try:
+            set_volume_label(d.root, new_label)
+        except PermissionError:
+            self._warn(
+                "权限不足",
+                "修改卷标需要管理员权限。\n请点右侧「以管理员身份重启」后重试。",
+            )
+            return
+        except OSError as exc:
+            if getattr(exc, "errno", 0) == 5:
+                self._warn("权限不足", "系统拒绝修改卷标，请以管理员身份运行后重试。")
+            else:
+                self._warn("改名失败", f"{exc}")
+            return
+
+        synced = update_autorun_label(d.root, new_label)
+        win32.refresh_shell(d.letter)
+        self._refresh_drives()
+        self.statusBar().showMessage(f"{d.letter}: 名称已改为「{new_label}」")
+
+        msg = (
+            f"{d.letter}: 已重命名为「{new_label or '（空）'}」\n\n"
+            "名称写在磁盘内部，换到任何电脑都会显示这个名称，"
+            "与本软件无关。"
+        )
+        if synced:
+            msg += "\n\n已同步更新 autorun.inf 中的 Label。"
+        QMessageBox.information(self, "改名成功", msg)
+
+    def _show_drive_preview(self, entry: "DriveEntry", status: Optional[str] = None) -> None:
+        """把中间画布切回"该磁盘当前图标"的预览态。"""
+        pm = load_drive_icon(entry)
+        if status is None:
+            status = describe_icon_status(entry.letter, entry.root)
+        self.cropper.show_preview(
+            pm,
+            f"{entry.letter}:  {entry.label or '无卷标'}",
+            f"当前图标：{status}　·　点「选择图片」开始替换",
+        )
+        self.btn_reset_crop.setEnabled(False)
+        self.btn_apply.setEnabled(False)
+        self.btn_cancel.setEnabled(False)
+        self.btn_export.setEnabled(True)
+        self._update_radius_enabled()
+
+        if pm.isNull():
+            self.preview_256.clear()
+        else:
+            keep = Qt.AspectRatioMode.KeepAspectRatio
+            smooth = Qt.TransformationMode.SmoothTransformation
+            self.preview_256.setPixmap(pm.scaled(176, 176, keep, smooth))
+        self._sync_shape_label()
+        self._update_apply_enabled()
+
+    # ---------- 图片导入
+
+    def _pick_image(self) -> None:
+        exts = " ".join(f"*{e}" for e in sorted(SUPPORTED_IMAGE_EXT))
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择图标源图片", "",
+            f"图片文件 ({exts});;所有文件 (*.*)",
+        )
+        if path:
+            self._load_image(path)
+
+    def _on_image_dropped(self, row: int, path: str) -> None:
+        """图片拖到某一行：只挂到该盘并选中，不自动写盘。"""
+        if row < 0 or row >= len(self._drives):
+            return
+        self.drive_list.clearSelection()
+        self.drive_list.setCurrentRow(row)
+        if self._current is None or self._current.identity != self._drives[row].identity:
+            self._current = self._drives[row]
+        self._load_image(path)
+        if self._current is not None and self.cropper.has_image():
+            self.statusBar().showMessage(
+                f"{self._current.letter}: 已挂载 {os.path.basename(path)}，可继续裁剪后应用"
+            )
+
+    def _load_image(self, path: str) -> None:
+        ext = os.path.splitext(path)[1].lower()
+        if ext not in SUPPORTED_IMAGE_EXT:
+            self._warn("不支持的格式", f"仅支持 PNG / JPG / WEBP / BMP，当前为 {ext or '未知'}。")
+            return
+        try:
+            reader = QImageReader(path)
+            reader.setAutoTransform(True)      # 应用 JPEG EXIF 方向
+            img = reader.read()
+            if img.isNull():
+                raise ValueError(reader.errorString() or "图像解码失败")
+            self.cropper.set_image(img)
+            self.btn_reset_crop.setEnabled(True)
+            self.btn_apply.setEnabled(True)
+            self.btn_export.setEnabled(True)
+            self.btn_cancel.setEnabled(True)
+            self._update_radius_enabled()
+            self.cropper.setFocus()
+            self.statusBar().showMessage(
+                f"已导入 {os.path.basename(path)} · {img.width()}×{img.height()}"
+            )
+            self._update_previews()
+            self._update_apply_enabled()
+        except Exception as exc:
+            self._warn("图片无法读取", f"文件可能已损坏或格式不受支持。\n\n{exc}")
+
+    def _reset_crop_clicked(self) -> None:
+        self.cropper._zoom = 1.0
+        self.cropper._reset_crop()
+        self.cropper._clamp_crop()
+        self.cropper.update()
+        self._update_previews()
+
+    def _schedule_previews(self) -> None:
+        """拖动/缩放时合并刷新，避免每移动一像素都做一次完整合成。"""
+        self._preview_timer.start()
+
+    def _update_previews(self) -> None:
+        self._preview_timer.stop()
+        state = self.cropper.get_state()
+        if state is None:
+            return
+        try:
+            style = RenderStyle(
+                shape=self.cropper.shape(),
+                radius_percent=self.slider_radius.value() / 100.0,
+                stroke_px=self._stroke_params()[0],
+                stroke_color=self._stroke_params()[1],
+                shadow=self._shadow_params(),
+            )
+            frame = render_icon_pil(state["source_pil"], state["norm_crop"], style, 512)
+            if frame is not None:
+                self.preview_256.setPixmap(pil_to_qpixmap(resize_rgba(frame, 176)))
+        except Exception:
+            logging.exception("preview render failed")
+
+    # ---------- 形状交互
+
+    def _on_shape_changed(self, key: str) -> None:
+        radius = self.slider_radius.value() / 100.0
+        self.cropper.set_shape(key, radius)
+        btn = self._shape_buttons.get(key)
+        if btn is not None:
+            btn.setChecked(True)
+        self._update_radius_enabled()
+        self._sync_shape_label()
+
+    def _on_radius_changed(self, value: int) -> None:
+        self.lbl_radius.setText(f"圆角 {value}%")
+        if self.cropper.shape() == SHAPE_ROUNDED:
+            self.cropper.set_shape(SHAPE_ROUNDED, value / 100.0)
+            self._sync_shape_label()
+
+    def _update_radius_enabled(self) -> None:
+        """统一控制编辑类控件的可用性：预览态（未选图）时全部禁用。"""
+        cropping = self.cropper.has_image()
+
+        for btn in self._shape_buttons.values():
+            btn.setEnabled(cropping)
+        self.chk_lock.setEnabled(cropping)
+        self.chk_stroke.setEnabled(cropping)
+        self.chk_shadow.setEnabled(cropping)
+
+        rounded = self.cropper.shape() == SHAPE_ROUNDED
+        radius_on = cropping and rounded
+        for w in self._radius_widgets:
+            w.setEnabled(radius_on)
+        if not cropping:
+            radius_tip = "先选一张图片开始编辑"
+        elif not rounded:
+            radius_tip = "切换到「圆角」形状后可用"
+        else:
+            radius_tip = ""
+        self.slider_radius.setToolTip(radius_tip)
+        self.lbl_radius.setToolTip(radius_tip)
+
+        stroke_on = cropping and self.chk_stroke.isChecked()
+        for w in self._stroke_widgets:
+            w.setEnabled(stroke_on)
+            w.setVisible(stroke_on)
+
+        shadow_on = cropping and self.chk_shadow.isChecked()
+        for w in self._shadow_widgets:
+            w.setEnabled(shadow_on)
+            w.setVisible(shadow_on)
+
+    def _repolish_checkboxes(self) -> None:
+        for cb in (self.chk_stroke, self.chk_shadow):
+            cb.style().unpolish(cb)
+            cb.style().polish(cb)
+            cb.update()
+            cb.repaint()
+
+    def _sync_shape_label(self) -> None:
+        if not hasattr(self, "lbl_shape_state"):
+            return
+        shape = self.cropper.shape()
+        if shape == SHAPE_ROUNDED:
+            self.lbl_shape_state.setText(f"当前形状：圆角 {self.slider_radius.value()}%")
+        else:
+            self.lbl_shape_state.setText(f"当前形状：{SHAPE_LABELS[shape]}")
+
+    # ---------- 页脚
+
+    def _build_status_footer(self) -> None:
+        footer = QWidget()
+        lay = QHBoxLayout(footer)
+        lay.setContentsMargins(0, 0, 10, 0)
+        lay.setSpacing(10)
+
+        author = QLabel()
+        author.setObjectName("FooterAuthor")
+        author.setTextFormat(Qt.TextFormat.RichText)
+        author.setText(
+            '作者 ST2ange | <span style="color:#4c8dff;font-weight:600;">大肥鱼</span>'
+        )
+        lay.addWidget(author)
+
+        btn = QPushButton("BiliBili 主页")
+        btn.setObjectName("FooterLink")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip(BILIBILI_URL)
+        btn.clicked.connect(self._open_bilibili)
+        lay.addWidget(btn)
+
+        self.statusBar().addPermanentWidget(footer)
+
+    def _open_bilibili(self) -> None:
+        QDesktopServices.openUrl(QUrl(BILIBILI_URL))
+        self.statusBar().showMessage("已在浏览器打开 BiliBili 主页")
+
+    # ---------- 主题
+
+    def _on_theme_changed(self, index: int) -> None:
+        self.theme_mode = ("auto", "dark", "light")[max(0, min(2, index))]
+        self._apply_theme()
+
+    def _apply_theme(self) -> None:
+        if self.theme_mode == "auto":
+            self.dark = detect_dark_mode()
+        else:
+            self.dark = self.theme_mode == "dark"
+        self.theme = THEME_DARK if self.dark else THEME_LIGHT
+
+        self.setStyleSheet(build_stylesheet(self.theme))
+        for sep in self._separators:
+            sep.setStyleSheet(f"background: {self.theme['border']}; border: none;")
+        if hasattr(self, "cropper"):
+            self.cropper.set_dark(self.dark)
+        box = getattr(self, "preview_256", None)
+        if box is not None:
+            box.set_dark(self.dark)
+        combo = getattr(self, "cmb_theme", None)
+        if combo is not None:
+            combo.set_arrow_color(QColor(self.theme["text_dim"]))
+        delegate = getattr(self, "_drive_delegate", None)
+        if delegate is not None:
+            delegate.set_line_color(
+                QColor(255, 255, 255, 40) if self.dark else QColor(140, 145, 155, 70)
+            )
+            delegate.set_secondary_color(
+                QColor(185, 190, 200) if self.dark else QColor(105, 111, 121)
+            )
+            self.drive_list.viewport().update()
+        self._update_admin_badge()
+        self._update_stroke_button()
+        if hasattr(self, "_current") and self._current is not None:
+            st = custom_icon_status(self._current.letter, self._current.root)
+            self._render_drive_info(self._current, st)
+
+    # ---------- 描边
+
+    def _update_stroke_button(self) -> None:
+        if not hasattr(self, "btn_stroke_color"):
+            return
+        c = self._stroke_color
+        lum = (c.red() * 299 + c.green() * 587 + c.blue() * 114) / 1000.0
+        border = "#ffffff" if lum < 128 else self.theme["border"]
+        self.btn_stroke_color.setStyleSheet(
+            f"background: rgba({c.red()}, {c.green()}, {c.blue()}, {c.alpha()}); "
+            f"border: 1px solid {border}; border-radius: 6px;"
+        )
+
+    def _on_stroke_toggled(self, checked: bool) -> None:
+        self._update_radius_enabled()
+        self._update_previews()
+        self._repolish_checkboxes()
+
+    def _pick_stroke_color(self) -> None:
+        original = QColor(self._stroke_color)
+        dialog = ColorPickerDialog(original, self)
+        dialog.colorPreviewChanged.connect(self._preview_stroke_color)
+        result = dialog.exec()
+        if result == QDialog.DialogCode.Accepted:
+            self._stroke_color = dialog.color()
+        else:
+            self._stroke_color = original
+        self._update_stroke_button()
+        self._update_previews()
+
+    def _preview_stroke_color(self, color: QColor) -> None:
+        """取色器拖动时只更新临时颜色和预览，确定后才正式保留。"""
+        self._stroke_color = QColor(color)
+        self._update_stroke_button()
+        self._schedule_previews()
+
+    def _on_stroke_width_changed(self, value: int) -> None:
+        self.lbl_stroke.setText(f"{value} px")
+        if self.chk_stroke.isChecked():
+            self._update_previews()
+
+    def _add_shadow_row(self, grid, row, text, lo, hi, value, suffix):
+        lbl = QLabel(text)
+        lbl.setObjectName("Subtitle")
+        lbl.setFixedWidth(30)
+        slider = QSlider(Qt.Orientation.Horizontal)
+        slider.setRange(lo, hi)
+        slider.setValue(value)
+        slider.setEnabled(False)
+        value_lbl = QLabel(f"{value}{suffix}")
+        value_lbl.setObjectName("Subtitle")
+        value_lbl.setFixedWidth(44)
+        slider.valueChanged.connect(
+            lambda v, sfx=suffix, target=value_lbl: self._on_shadow_changed(v, sfx, target)
+        )
+        grid.addWidget(lbl, row, 0)
+        grid.addWidget(slider, row, 1)
+        grid.addWidget(value_lbl, row, 2)
+        self._shadow_sliders.append(slider)
+        self._shadow_widgets.extend([lbl, slider, value_lbl])
+        return slider
+
+    def _on_shadow_toggled(self, checked: bool) -> None:
+        self._update_radius_enabled()
+        self._update_previews()
+        self._repolish_checkboxes()
+
+    def _on_shadow_changed(self, value: int, suffix: str, label) -> None:
+        label.setText(f"{value}{suffix}")
+        if self.chk_shadow.isChecked():
+            self._update_previews()
+
+    def _shadow_params(self):
+        if not getattr(self, "chk_shadow", None) or not self.chk_shadow.isChecked():
+            return None
+        return (
+            float(self.slid_shadow_dist.value()),
+            float(self.slid_shadow_angle.value()),
+            int(self.slid_shadow_opacity.value()),
+            float(self.slid_shadow_blur.value()),
+        )
+
+    def _stroke_params(self):
+        if not self.chk_stroke.isChecked():
+            return 0, (255, 255, 255, 255)
+        c = self._stroke_color
+        return int(self.slider_stroke.value()), (c.red(), c.green(), c.blue(), c.alpha())
+
+    # ---------- 比例锁定 / 取消编辑
+
+    def _on_lock_toggled(self, locked: bool) -> None:
+        self.cropper.set_lock_aspect(locked)
+        self.statusBar().showMessage(
+            "已锁定 1:1：只能拖四角等比缩放" if locked
+            else "已解锁：可自由拖动四边调整宽高（输出按裁剪框宽高比生成，不拉伸）"
+        )
+
+    def _cancel_edit(self) -> None:
+        if self._current is None:
+            return
+        self._crop_states.pop(self._current.identity, None)
+        self._show_drive_preview(self._current)
+        self.statusBar().showMessage(f"{self._current.letter}: 已取消编辑，返回图标预览")
+
+    # ---------- 应用 / 恢复
+
+    def _admin_badge(self) -> str:
+        return "管理员模式" if win32.is_admin() else "普通用户"
+
+    def _entry_identity_ok(self, entry: "DriveEntry") -> bool:
+        """校验盘符当前挂载的卷仍是用户选中的那一卷。"""
+        if not entry.serial:
+            return True
+        try:
+            _label, _fs, serial = win32.get_volume_info(entry.root)
+        except Exception:
+            return False
+        return bool(serial) and serial == entry.serial
+
+    def _update_admin_badge(self) -> None:
+        ok = win32.is_admin()
+        color = self.theme["success"] if ok else self.theme["text_dim"]
+        self.lbl_admin.setText(f"● {self._admin_badge()}")
+        self.lbl_admin.setStyleSheet(f"color: {color}; font-size: 12px;")
+
+    def _write_icon_to(self, entry, pil, shape, radius, stroke_px, stroke_color,
+                       shadow, refresh: bool = True) -> dict:
+        """把当前图标写入指定磁盘，返回结果信息（不弹窗，供单个/批量复用）。
+
+        ico 和 autorun.inf 都先写同目录临时文件，再 os.replace 原子替换；
+        文件被占用时原文件保持不变。
+        """
+        root = entry.root
+        ico_path = os.path.join(root, ICON_FILENAME)
+        inf_path = os.path.join(root, AUTORUN_FILENAME)
+        suffix = f".{os.getpid()}.tmp"
+        tmp_ico = ico_path + suffix
+        tmp_inf = inf_path + suffix
+
+        if not os.access(root, os.W_OK):
+            raise PermissionError(f"{entry.letter}: 处于只读或写保护状态")
+        if win32.is_volume_readonly(root):
+            raise PermissionError(f"{entry.letter}: 该卷标记为只读（FILE_READ_ONLY_VOLUME）")
+
+        if entry.serial:
+            _label, _fs, current_serial = win32.get_volume_info(root)
+            if current_serial and current_serial != entry.serial:
+                raise OSError(f"{entry.letter}: 磁盘已更换，请刷新盘符后重试")
+
+        clear_file_attributes(ico_path)
+        clear_file_attributes(inf_path)
+        for tmp in (tmp_ico, tmp_inf):
+            clear_file_attributes(tmp)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+        legacy_path = os.path.join(root, LEGACY_ICON_FILENAME)
+        if os.path.exists(legacy_path):
+            clear_file_attributes(legacy_path)
+            try:
+                os.remove(legacy_path)
+            except OSError:
+                pass
+
+        # 覆盖前不额外保留上一版 ico；需要保留请自行备份
+        backup_note = ""
+        if os.path.exists(inf_path):
+            existing = _read_autorun_text(entry.letter, root)
+            if AUTORUN_MARKER not in existing and existing.strip():
+                bak = os.path.join(
+                    root, f"autorun_backup_{time.strftime('%Y%m%d_%H%M%S')}.inf"
+                )
+                try:
+                    shutil.copy2(inf_path, bak)
+                    backup_note = f"\n原有 autorun.inf 已备份为：{os.path.basename(bak)}"
+                except OSError:
+                    pass
+
+        label = safe_autorun_label((entry.label or "").strip())
+        content = f"{AUTORUN_MARKER}\r\n[Autorun]\r\nIcon={ICON_FILENAME},0\r\n"
+        if label:
+            content += f"Label={label}\r\n"
+
+        try:
+            save_multi_size_ico(pil, tmp_ico, shape, radius, stroke_px, stroke_color, shadow)
+            with open(tmp_inf, "w", encoding="utf-16", newline="") as f:
+                f.write(content)
+            set_hidden_system(tmp_ico)
+            set_hidden_system(tmp_inf)
+
+            # 两个文件都准备好后再替换，尽量缩小半成品窗口
+            clear_file_attributes(ico_path)
+            clear_file_attributes(inf_path)
+            os.replace(tmp_ico, ico_path)
+            os.replace(tmp_inf, inf_path)
+        finally:
+            for tmp in (tmp_ico, tmp_inf):
+                if os.path.exists(tmp):
+                    clear_file_attributes(tmp)
+                    try:
+                        os.remove(tmp)
+                    except OSError:
+                        pass
+
+        set_hidden_system(ico_path)
+        set_hidden_system(inf_path)
+
+        reg_msg = ""
+        if self.chk_registry.isChecked():
+            if entry.drive_type == DRIVE_FIXED:
+                try:
+                    self._write_registry(entry.letter, ico_path)
+                    reg_msg = f"已写入 HKLM\\{DRIVEICONS_REG_PATH}\\{entry.letter}\\DefaultIcon"
+                except PermissionError:
+                    reg_msg = "未写入（需要管理员权限）"
+                except Exception as exc:
+                    reg_msg = f"写入失败：{exc}"
+            else:
+                reg_msg = "已跳过（可移动盘仅用 autorun）"
+        else:
+            reg_msg = "已跳过（未勾选）"
+
+        if refresh:
+            win32.refresh_shell(entry.letter)
+        return {
+            "ico_path": ico_path,
+            "inf_path": inf_path,
+            "reg_msg": reg_msg,
+            "backup_note": backup_note,
+        }
+
+    def _crop_from_state(self, state: dict):
+        """从新/旧状态读取 NormalizedCrop，兼容 legacy display-coordinate crop。"""
+        norm = state.get("norm_crop")
+        if isinstance(norm, NormalizedCrop):
+            return NormalizedCrop(norm.x, norm.y, norm.w, norm.h,
+                                  norm.zoom, norm.lock_aspect).clamp()
+        crop = state.get("crop")
+        if not isinstance(crop, QRectF):
+            return None
+        rect = self.cropper._image_rect()
+        if rect.isEmpty():
+            return None
+        return NormalizedCrop(
+            (crop.x() - rect.x()) / rect.width(),
+            (crop.y() - rect.y()) / rect.height(),
+            crop.width() / rect.width(),
+            crop.height() / rect.height(),
+            float(state.get("zoom", 1.0)),
+            bool(state.get("lock_aspect", True)),
+        ).clamp()
+
+    def _render_state_base(self, state: dict):
+        """纯函数渲染：不切换 cropper，不产生 UI 信号。"""
+        image = state.get("image")
+        if image is None:
+            return None
+        crop = self._crop_from_state(state)
+        if crop is None:
+            return None
+        source = state.get("source_pil")
+        if source is None:
+            source = qimage_to_pil(image)
+        return render_cropped_pil(source, crop, 512)
+
+    def _apply_icon(self) -> None:
+        target_rows = sorted({
+            self.drive_list.row(item) for item in self.drive_list.selectedItems()
+        })
+        targets: List[DriveEntry] = []
+        if self._current is not None and not any(
+            d.identity == self._current.identity for d in self._drives
+        ):
+            targets = [self._current]
+        else:
+            for row in target_rows:
+                if 0 <= row < len(self._drives):
+                    d = self._drives[row]
+                    if d not in targets:
+                        targets.append(d)
+            if not targets and self._current is not None:
+                targets = [self._current]
+
+        # 先把当前编辑态落到暂存表，再用“目标盘状态”判断是否有图，
+        # 不能因为当前焦点盘恰好是预览态就误拦截另一块已挂图的目标盘。
+        self._save_crop_state()
+        if not targets:
+            self._warn("未选择磁盘", "请先在左侧选择一个或多个目标磁盘。")
+            return
+        has_any_image = any(
+            self._crop_states.get(d.identity) is not None for d in targets
+        ) or self.cropper.has_image()
+        if not has_any_image:
+            self._warn("未导入图片", "目标磁盘都没有挂载图片，请先选择或拖入一张图片。")
+            return
+
+        current_identity = self._current.identity if self._current is not None else None
+        current_had_state = (
+            current_identity is not None
+            and self._crop_states.get(current_identity) is not None
+        )
+        stroke_px, stroke_color = self._stroke_params()
+        shape = self.cropper.shape()
+        radius = self.slider_radius.value() / 100.0
+        shadow = self._shadow_params()
+
+        ok: List[Tuple[DriveEntry, dict]] = []
+        failed: List[str] = []
+        for d in targets:
+            if not os.path.exists(d.root):
+                failed.append(f"{d.letter}: 磁盘不可用")
+                continue
+            if not self._entry_identity_ok(d):
+                failed.append(f"{d.letter}: 磁盘已更换")
+                continue
+            state = self._crop_states.get(d.identity)
+            if state is None:
+                failed.append(f"{d.letter}: 没有挂载图片")
+                continue
+            try:
+                pil = self._render_state_base(state)
+                if pil is None:
+                    failed.append(f"{d.letter}: 裁剪区域无效")
+                    continue
+                info = self._write_icon_to(
+                    d, pil, shape, radius, stroke_px, stroke_color, shadow,
+                    refresh=False,
+                )
+                ok.append((d, info))
+                self._crop_states.pop(d.identity, None)
+            except Exception as exc:
+                failed.append(f"{d.letter}: {exc}")
+
+        # 所有盘写完后统一通知 Shell / 重建一次图标缓存。
+        # save_current=False：此时成功盘的状态已主动 pop，不能让 refresh 的信号回存草稿。
+        for d, _info in ok:
+            win32.refresh_shell(d.letter, rebuild_cache=False)
+        if ok:
+            win32.run_ie4uinit()
+
+        self._refresh_drives(save_current=False)
+        current_ok = current_identity is not None and any(
+            d.identity == current_identity for d, _info in ok
+        )
+        if self._current is not None and (current_ok or not current_had_state):
+            # 写入成功，或当前盘本来没有草稿：回到该盘图标预览。
+            self._show_drive_preview(self._current)
+        # 当前盘写入失败且原本有草稿：保留 cropper 和 _crop_states，继续编辑。
+
+        if len(targets) == 1 and len(ok) == 1:
+            d, info = ok[0]
+            shape_name = SHAPE_LABELS[shape]
+            if shape == SHAPE_ROUNDED:
+                shape_name += f" {self.slider_radius.value()}%"
+            detail = (
+                f"目标盘符：{d.letter}:\n"
+                f"裁剪形状：{shape_name}\n\n"
+                f"图标文件：\n{info['ico_path']}\n\n"
+                f"配置文件：\n{info['inf_path']}\n"
+            )
+            if info["reg_msg"]:
+                detail += f"\n注册表：{info['reg_msg']}\n"
+            if info["backup_note"]:
+                detail += info["backup_note"]
+            detail += "\n若仍显示旧图标，按 F5 或重新打开资源管理器。"
+            self.statusBar().showMessage(f"{d.letter}: 图标已应用")
+            QMessageBox.information(self, "应用成功", detail)
+        else:
+            msg = "已写入：" + ("、".join(f"{d.letter}:" for d, _ in ok) if ok else "无")
+            if failed:
+                msg += "\n\n失败：\n" + "\n".join(failed)
+            self.statusBar().showMessage(
+                f"应用完成：成功 {len(ok)} 个，失败 {len(failed)} 个"
+            )
+            QMessageBox.information(self, "应用完成", msg)
+
+
+    def _export_ico(self) -> None:
+        """导出图片文件夹：icon.ico + 16~256 的 PNG 套装。"""
+        has_image = self.cropper.has_image()
+        if not has_image and self._current is None:
+            self._warn("未选择磁盘", "先在左侧选一个磁盘，或导入图片后再导出。")
+            return
+        if not has_image:
+            src = None
+            for name in (ICON_FILENAME, LEGACY_ICON_FILENAME):
+                candidate = os.path.join(self._current.root, name)
+                if self._valid_ico(candidate):
+                    src = candidate
+                    break
+            if src is None:
+                self._warn(
+                    "没有可导出的图标",
+                    f"{self._current.letter}: 当前是系统默认图标，没有可用的自定义 ico。\n\n"
+                    "先「选择图片」生成一个，再导出。",
+                )
+                return
+        else:
+            src = None
+
+        base_name = "driveicon"
+        if self._current is not None:
+            base_name = f"driveicon_{self._current.letter}"
+        home = os.path.expanduser("~")
+        desktop = os.path.join(home, "Desktop")
+        parent = QFileDialog.getExistingDirectory(
+            self, "选择导出位置", desktop if os.path.isdir(desktop) else home,
+            QFileDialog.Option.ShowDirsOnly,
+        )
+        if not parent:
+            return
+
+        folder = os.path.join(parent, base_name)
+        ico_path = os.path.join(folder, "icon.ico")
+        try:
+            os.makedirs(folder, exist_ok=True)
+            if has_image:
+                state = self.cropper.get_state()
+                pil = None if state is None else render_cropped_pil(
+                    state["source_pil"], state["norm_crop"], 512
+                )
+                if pil is None:
+                    raise ValueError("裁剪区域无效")
+                stroke_px, stroke_color = self._stroke_params()
+                clear_file_attributes(ico_path)
+                save_multi_size_ico(
+                    pil, ico_path, self.cropper.shape(),
+                    self.slider_radius.value() / 100.0,
+                    stroke_px, stroke_color, self._shadow_params(),
+                )
+                self._export_png_set(folder)
+                note = "包含 icon.ico + 7 个尺寸 PNG\n"
+            else:
+                if os.path.exists(ico_path):
+                    clear_file_attributes(ico_path)
+                shutil.copy2(src, ico_path)
+                clear_file_attributes(ico_path)
+                self._export_png_set_from_ico(src, folder)
+                note = "内容为该磁盘当前图标，另含 7 个尺寸 PNG\n"
+
+            png_count = len(glob.glob(os.path.join(folder, "icon_*.png")))
+            self.statusBar().showMessage(f"已导出到 {folder}")
+            QMessageBox.information(
+                self, "导出成功",
+                f"文件夹：\n{folder}\n\n{note}"
+                f"icon.ico：{os.path.getsize(ico_path) / 1024:.1f} KB\n"
+                f"PNG 数量：{png_count}",
+            )
+        except PermissionError as exc:
+            self._warn("写入被拒绝", f"没有权限写入该位置，请换个目录。\n\n{exc}")
+        except OSError as exc:
+            self._warn("导出失败", f"文件写入出错：\n{exc}")
+        except Exception as exc:
+            self._warn("导出失败", f"{exc}")
+
+    @staticmethod
+    def _valid_ico(path: str) -> bool:
+        if not os.path.exists(path) or os.path.getsize(path) <= 0:
+            return False
+        try:
+            with Image.open(path) as ic:
+                return ic.format == "ICO" and bool(ic.ico.sizes())
+        except Exception:
+            return False
+
+    def _export_png_set_from_ico(self, src: str, folder: str):
+        """把已有 ICO 的每一层导出为 PNG，写进同一个导出文件夹。"""
+        try:
+            os.makedirs(folder, exist_ok=True)
+            with Image.open(src) as ic:
+                sizes = sorted(ic.ico.sizes())
+                for w, h in sizes:
+                    ic.size = (w, h)
+                    frame = ic.convert("RGBA")
+                    frame.save(os.path.join(folder, f"icon_{max(w, h)}.png"))
+            return folder
+        except Exception:
+            logging.exception("export png set from ico failed")
+            return None
+
+    def _export_png_set(self, folder: str):
+        """把当前裁剪效果导出为多尺寸 PNG，写进同一个导出文件夹。"""
+        try:
+            os.makedirs(folder, exist_ok=True)
+            state = self.cropper.get_state()
+            base = None if state is None else render_cropped_pil(
+                state["source_pil"], state["norm_crop"], 512
+            )
+            if base is None:
+                return None
+            shape = self.cropper.shape()
+            radius = self.slider_radius.value() / 100.0
+            stroke_px, stroke_color = self._stroke_params()
+            shadow = self._shadow_params()
+            w, h = base.size
+            for size in (16, 24, 32, 48, 64, 128, 256):
+                if w >= h:
+                    fw, fh = size, max(8, int(round(size * h / w)))
+                else:
+                    fw, fh = max(8, int(round(size * w / h))), size
+                frame = compose_frame(
+                    base, fw, fh, size, shape, radius, stroke_px, stroke_color, shadow
+                )
+                frame.save(os.path.join(folder, f"icon_{size}.png"))
+            return folder
+        except Exception:
+            return None
+
+    def _write_registry(self, letter: str, ico_path: str) -> None:
+        import winreg
+
+        key_path = f"{DRIVEICONS_REG_PATH}\\{letter.upper()}\\DefaultIcon"
+        with winreg.CreateKeyEx(
+            winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_WRITE
+        ) as key:
+            winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f"{ico_path},0")
+
+    def _restore_icon(self) -> None:
+        if self._current is None:
+            self._warn("未选择磁盘", "请先选择一个磁盘。")
+            return
+        d = self._current
+        root = d.root
+        if not os.path.exists(root):
+            self._warn("磁盘不可用", f"{d.letter}: 无法访问。")
+            return
+        if not self._entry_identity_ok(d):
+            self._warn("磁盘已更换", f"{d.letter}: 当前挂载的不是原来那块磁盘，请刷新盘符后重新选择。")
+            self._refresh_drives()
+            return
+
+        reply = QMessageBox.question(
+            self, "恢复默认图标",
+            f"将从 {d.letter}: 删除本工具生成的图标文件、autorun.inf 和注册表配置"
+            "（如有），并还原之前备份的第三方 autorun.inf。\n\n确定继续吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        removed = []
+        restored_note = ""
+        reg_denied = False
+        try:
+            ico_path = os.path.join(root, ICON_FILENAME)
+            inf_path = os.path.join(root, AUTORUN_FILENAME)
+            backups = sorted(
+                glob.glob(os.path.join(root, "autorun_backup_*.inf")),
+                key=lambda p: os.path.getmtime(p), reverse=True,
+            )
+
+            # autorun.inf 只在确认是本程序生成时才替换/删除
+            if os.path.exists(inf_path):
+                content = _read_autorun_text(d.letter, root)
+                if AUTORUN_MARKER in content:
+                    clear_file_attributes(inf_path)
+                    os.remove(inf_path)
+                    removed.append(AUTORUN_FILENAME)
+                    if backups:
+                        try:
+                            clear_file_attributes(backups[0])
+                            shutil.copy2(backups[0], inf_path)
+                            set_hidden_system(inf_path)
+                            restored_note = f"\n已还原第三方 autorun.inf：{os.path.basename(backups[0])}"
+                        except OSError:
+                            restored_note = "\n第三方 autorun.inf 还原失败，备份仍保留。"
+                else:
+                    removed.append("（autorun.inf 非本工具生成，已保留）")
+
+            if os.path.exists(ico_path):
+                clear_file_attributes(ico_path)
+                os.remove(ico_path)
+                removed.append(ICON_FILENAME)
+
+            for name in (LEGACY_ICON_FILENAME, BACKUP_ICON_FILENAME):
+                p = os.path.join(root, name)
+                if os.path.exists(p):
+                    clear_file_attributes(p)
+                    try:
+                        os.remove(p)
+                        removed.append(name)
+                    except OSError:
+                        pass
+
+            # 还原成功后清掉所有第三方 autorun 备份；没有还原则保留备份文件
+            if backups and restored_note and "还原失败" not in restored_note:
+                for p in backups:
+                    clear_file_attributes(p)
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+
+            try:
+                self._delete_registry(d.letter)
+                removed.append("注册表项")
+            except PermissionError:
+                reg_denied = True
+            except FileNotFoundError:
+                pass
+
+            win32.refresh_shell(d.letter)
+            self._crop_states.pop(d.identity, None)
+            self._refresh_drives(save_current=False)
+            self._show_drive_preview(d)
+            self.statusBar().showMessage(f"{d.letter}: 已恢复默认图标")
+
+            msg = (
+                "已清理：\n\n" + "\n".join(f"· {x}" for x in removed)
+                if removed
+                else "没有需要清理的内容。"
+            )
+            if restored_note:
+                msg += restored_note
+            if reg_denied:
+                msg += (
+                    "\n\n注意：注册表项未能删除，需要管理员权限。\n"
+                    "请点右侧「以管理员身份重启」后重试。"
+                )
+            QMessageBox.information(self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:")
+        except Exception as exc:
+            self._warn("恢复失败", f"{exc}")
+
+    def _delete_registry(self, letter: str) -> None:
+        import winreg
+
+        path = f"{DRIVEICONS_REG_PATH}\\{letter.upper()}"
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0,
+                                winreg.KEY_ALL_ACCESS) as key:
+                try:
+                    winreg.DeleteKey(key, "DefaultIcon")
+                except FileNotFoundError:
+                    pass
+        except FileNotFoundError:
+            return
+        # 盘符键下可能还有别的工具写的子键；只删空键，删不掉就保留
+        try:
+            winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, path)
+        except OSError:
+            pass
+
+    # ---------- 提权 / 拖拽 / 提示
+
+    def _elevate(self) -> None:
+        if relaunch_as_admin():
+            QApplication.quit()
+        else:
+            self._warn("提权失败", "无法启动管理员进程，请右键程序选择「以管理员身份运行」。")
+
+    def keyPressEvent(self, event):
+        """窗口级快捷键：不抢输入框的按键，事件到达主窗口时才处理。"""
+        if self.cropper.has_image():
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                self._cancel_edit()
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._apply_icon()
+                event.accept()
+                return
+            shape_map = {
+                Qt.Key.Key_1: SHAPE_SQUARE,
+                Qt.Key.Key_2: SHAPE_ROUNDED,
+                Qt.Key.Key_3: SHAPE_CIRCLE,
+            }
+            if key in shape_map and not (
+                event.modifiers() & (Qt.KeyboardModifier.ControlModifier
+                                     | Qt.KeyboardModifier.AltModifier)
+            ):
+                focus = QApplication.focusWidget()
+                if not isinstance(focus, QLineEdit):
+                    self._on_shape_changed(shape_map[key])
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                p = url.toLocalFile()
+                if os.path.splitext(p)[1].lower() in SUPPORTED_IMAGE_EXT:
+                    event.acceptProposedAction()
+                    return
+        event.ignore()
+
+    def dropEvent(self, event):
+        for url in event.mimeData().urls():
+            p = url.toLocalFile()
+            if os.path.splitext(p)[1].lower() in SUPPORTED_IMAGE_EXT:
+                self._load_image(p)
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def _warn(self, title: str, text: str) -> None:
+        QMessageBox.warning(self, title, text)

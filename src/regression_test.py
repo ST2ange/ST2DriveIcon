@@ -19,6 +19,7 @@ from PySide6.QtGui import QColor, QImage, QKeyEvent, QPainter, QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 import main as M
+import driveicon.win32_api as W
 
 OUT = os.path.join(tempfile.gettempdir(), "driveicon_regression_results.json")
 RESULTS = []
@@ -52,10 +53,10 @@ def main():
     root = os.path.join(tmp, "drive") + os.sep
     os.makedirs(root, exist_ok=True)
     entry = M.DriveEntry("Q", root, M.DRIVE_REMOVABLE, "测试盘", "NTFS", 1 << 30, 1 << 31)
-    M.scan_drives = lambda: [entry]
-    ORIG_REFRESH = M.refresh_shell
+    W.scan_drives = lambda: [entry]
+    ORIG_REFRESH = W.refresh_shell
     refresh_count = {"n": 0}
-    M.refresh_shell = lambda letter, rebuild_cache=True: refresh_count.__setitem__("n", refresh_count["n"] + 1) or True
+    W.refresh_shell = lambda letter, rebuild_cache=True: refresh_count.__setitem__("n", refresh_count["n"] + 1) or True
     orig_info, orig_warn, orig_q = (M.QMessageBox.information, M.QMessageBox.warning,
                                      M.QMessageBox.question)
     orig_delete_registry = M.MainWindow._delete_registry
@@ -111,6 +112,15 @@ def main():
               not hasattr(win, "btn_batch")
               and not hasattr(win, "btn_rollback")
               and not hasattr(win, "btn_refresh_cache"))
+        check("main 门面保留公共导出",
+              hasattr(M, "MainWindow") and hasattr(M, "NormalizedCrop")
+              and hasattr(M, "render_cropped_pil") and hasattr(M, "refresh_shell"))
+        check("resource app.ico 可定位", os.path.exists(M.resource_path("app.ico")),
+              M.resource_path("app.ico"))
+        check("resource check.png 可定位", os.path.exists(M.resource_path("check.png")),
+              M.resource_path("check.png"))
+        check("_render_crop_state 已移除",
+              not hasattr(M.MainWindow, "_render_crop_state"))
 
         # ---------- 透明源图 Alpha ----------
         transparent = Image.new("RGBA", (64, 64), (255, 0, 0, 0))
@@ -193,8 +203,8 @@ def main():
         os.makedirs(ro_root, exist_ok=True)
         ro_entry = M.DriveEntry("RO", ro_root, M.DRIVE_REMOVABLE,
                                 "只读", "NTFS", 1, 1)
-        orig_flags = M.get_volume_flags
-        M.get_volume_flags = lambda root: M.FILE_READ_ONLY_VOLUME
+        orig_flags = W.get_volume_flags
+        W.get_volume_flags = lambda root: M.FILE_READ_ONLY_VOLUME
         try:
             check("只读卷标志检测", M.is_volume_readonly(ro_root))
             refused = False
@@ -207,7 +217,7 @@ def main():
             check("只读卷失败后无 ico", not os.path.exists(
                 os.path.join(ro_root, M.ICON_FILENAME)))
         finally:
-            M.get_volume_flags = orig_flags
+            W.get_volume_flags = orig_flags
 
         # ---------- 卷身份 / 热插拔 ----------
         root_b = os.path.join(tmp, "drive_b") + os.sep
@@ -263,6 +273,110 @@ def main():
         after = image_crop()
         drift = max(abs(a - b2) for a, b2 in zip(before, after))
         check("滚轮缩放后裁剪区域不漂移", drift < 2.0, f"-> {drift:.1f}px")
+
+        # ---------- NormalizedCrop：窗口缩放 + 切盘零漂移 ----------
+        win.resize(1280, 800)
+        app.processEvents()
+        win._load_image(img_path)
+        app.processEvents()
+        win.cropper._reset_crop()
+        win.cropper._clamp_crop()
+        app.processEvents()
+
+        def norm_tuple():
+            n = win.cropper._norm_crop
+            return (n.x, n.y, n.w, n.h)
+
+        norm0 = norm_tuple()
+        base_pixels0 = win.cropper.cropped_pil(512, apply_mask=False)
+        win.resize(1680, 960)
+        app.processEvents()
+        norm1 = norm_tuple()
+        base_pixels1 = win.cropper.cropped_pil(512, apply_mask=False)
+        win.resize(1200, 720)
+        app.processEvents()
+        norm2 = norm_tuple()
+        base_pixels2 = win.cropper.cropped_pil(512, apply_mask=False)
+        check("窗口缩放后 NormalizedCrop 不变",
+              max(abs(a - b2) for a, b2 in zip(norm0, norm1)) < 1e-9
+              and max(abs(a - b2) for a, b2 in zip(norm0, norm2)) < 1e-9,
+              f"-> {norm0} / {norm1} / {norm2}")
+        diff1 = ImageChops.difference(base_pixels0, base_pixels1).getbbox()
+        diff2 = ImageChops.difference(base_pixels0, base_pixels2).getbbox()
+        check("窗口缩放后裁剪输出区域一致",
+              diff1 is None and diff2 is None, f"-> {diff1} / {diff2}")
+
+        da = M.DriveEntry("A1", os.path.join(tmp, "norm_a") + os.sep,
+                          M.DRIVE_REMOVABLE, "A", "NTFS", 1, 1)
+        db = M.DriveEntry("B1", os.path.join(tmp, "norm_b") + os.sep,
+                          M.DRIVE_REMOVABLE, "B", "NTFS", 1, 1)
+        os.makedirs(da.root, exist_ok=True)
+        os.makedirs(db.root, exist_ok=True)
+        W.scan_drives = lambda: [da, db]
+        win._drives = [da, db]
+        win.drive_list.clear()
+        win.drive_list.addItem("A1: A")
+        win.drive_list.addItem("B1: B")
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win.cropper._reset_crop()
+        win.cropper._clamp_crop()
+        app.processEvents()
+        norm_before_switch = norm_tuple()
+        base_before_switch = win.cropper.cropped_pil(512, apply_mask=False)
+        win.drive_list.setCurrentRow(1)
+        app.processEvents()
+        win.drive_list.setCurrentRow(0)
+        app.processEvents()
+        norm_after_switch = norm_tuple()
+        base_after_switch = win.cropper.cropped_pil(512, apply_mask=False)
+        check("切盘再切回 NormalizedCrop 不变",
+              max(abs(a - b2) for a, b2 in zip(norm_before_switch, norm_after_switch)) < 1e-9,
+              f"-> {norm_before_switch} / {norm_after_switch}")
+        check("切盘再切回裁剪输出一致",
+              ImageChops.difference(base_before_switch, base_after_switch).getbbox() is None)
+        state_keys = win.cropper.get_state()
+        check("get_state 同时含 norm_crop/crop",
+              isinstance(state_keys.get("norm_crop"), M.NormalizedCrop)
+              and isinstance(state_keys.get("crop"), QRectF))
+        legacy_state = dict(state_keys)
+        legacy_state.pop("norm_crop", None)
+        win.cropper.set_state(legacy_state)
+        check("旧 crop 状态兼容转换为 NormalizedCrop",
+              isinstance(win.cropper._norm_crop, M.NormalizedCrop))
+        box = M.NormalizedCrop(0.1, 0.2, 0.5, 0.4).to_pixel_box(1000, 500)
+        check("NormalizedCrop.to_pixel_box", box == (100, 100, 600, 300), f"-> {box}")
+        win.resize(1280, 800)
+        app.processEvents()
+
+        # ---------- 纯函数渲染不修改 cropper 视图 ----------
+        state_before = win.cropper.get_state()
+        view_before = (QRectF(win.cropper._crop), win.cropper._zoom,
+                       win.cropper._norm_crop.x, win.cropper._norm_crop.y,
+                       win.cropper._norm_crop.w, win.cropper._norm_crop.h)
+        other_state = {
+            "image": make_qimage((220, 30, 30, 255), (800, 400)),
+            "source_pil": Image.new("RGBA", (800, 400), (220, 30, 30, 255)),
+            "norm_crop": M.NormalizedCrop(0.1, 0.2, 0.5, 0.4),
+        }
+        rendered = win._render_state_base(other_state)
+        rendered_icon = M.render_icon_pil(
+            state_before["source_pil"], state_before["norm_crop"],
+            M.RenderStyle(shape=M.SHAPE_ROUNDED, radius_percent=0.22,
+                          stroke_px=4, stroke_color=(255, 255, 255, 200),
+                          shadow=(8, 45, 55, 6)),
+            512,
+        )
+        view_after = (QRectF(win.cropper._crop), win.cropper._zoom,
+                      win.cropper._norm_crop.x, win.cropper._norm_crop.y,
+                      win.cropper._norm_crop.w, win.cropper._norm_crop.h)
+        check("纯函数渲染不修改 cropper 视图",
+              win.cropper._image is state_before["image"]
+              and view_before == view_after and rendered is not None,
+              f"-> {view_before} / {view_after}")
+        check("render_icon_pil 纯函数可用",
+              rendered_icon is not None and rendered_icon.size == (512, 512),
+              f"-> {None if rendered_icon is None else rendered_icon.size}")
 
         # ---------- 键盘 / 按钮同步 ----------
         win._load_image(img_path)
@@ -483,7 +597,7 @@ def main():
         with open(third, "w", encoding="utf-16", newline="") as f:
             f.write("[Autorun]\r\nIcon=WEPE.ICO,0\r\n")
         open(os.path.join(rroot, "WEPE.ICO"), "wb").write(b"x")
-        M.scan_drives = lambda: [re_]
+        W.scan_drives = lambda: [re_]
         win._drives = [re_]
         win._current = re_
         questions["n"] = 0
@@ -516,7 +630,7 @@ def main():
                            (255, 255, 255, 255), None)
         check("应用不再生成 drive_icon_prev.ico",
               not os.path.exists(os.path.join(rr, M.BACKUP_ICON_FILENAME)))
-        M.scan_drives = lambda: [rr_e]
+        W.scan_drives = lambda: [rr_e]
         win._drives = [rr_e]
         win._current = rr_e
         win._restore_icon()
@@ -591,7 +705,7 @@ def main():
         win.drive_list.item(1).setSelected(True)
         refresh_count["n"] = 0
         run_calls = {"n": 0}
-        M.run_ie4uinit = lambda *a, **k: run_calls.__setitem__("n", run_calls["n"] + 1) or True
+        W.run_ie4uinit = lambda *a, **k: run_calls.__setitem__("n", run_calls["n"] + 1) or True
         win.chk_registry.setChecked(False)
         win._apply_icon()
         app.processEvents()
@@ -615,7 +729,7 @@ def main():
                              M.DRIVE_REMOVABLE, "有图", "NTFS", 1, 1)
         os.makedirs(d_no.root, exist_ok=True)
         os.makedirs(e_img.root, exist_ok=True)
-        M.scan_drives = lambda: [d_no, e_img]
+        W.scan_drives = lambda: [d_no, e_img]
         win._drives = [d_no, e_img]
         win.drive_list.clear()
         win.drive_list.addItem("D6: 无图")
@@ -627,6 +741,14 @@ def main():
         win.drive_list.item(1).setSelected(True)
         app.processEvents()
         check("预览态多选有图盘时应用按钮可用", win.btn_apply.isEnabled())
+        win.drive_list.clearSelection()
+        app.processEvents()
+        check("清空多选后应用按钮禁用", not win.btn_apply.isEnabled())
+        win.drive_list.item(1).setSelected(True)
+        app.processEvents()
+        check("itemSelectionChanged 仅改多选也刷新按钮", win.btn_apply.isEnabled())
+        win.drive_list.item(0).setSelected(True)
+        app.processEvents()
         messages = []
         info_stub = M.QMessageBox.information
         M.QMessageBox.information = staticmethod(
@@ -649,7 +771,7 @@ def main():
         fail_entry = M.DriveEntry("F6", os.path.join(tmp, "f6") + os.sep,
                                   M.DRIVE_REMOVABLE, "失败盘", "NTFS", 1, 1)
         os.makedirs(fail_entry.root, exist_ok=True)
-        M.scan_drives = lambda: [fail_entry]
+        W.scan_drives = lambda: [fail_entry]
         win._drives = [fail_entry]
         win.drive_list.clear()
         win.drive_list.addItem("F6: 失败盘")
@@ -683,7 +805,7 @@ def main():
         check("刷新清理幽灵裁剪状态", "Z:GHOST" not in win._crop_states)
 
         # ---------- 空盘 UI 复位 ----------
-        M.scan_drives = lambda: []
+        W.scan_drives = lambda: []
         win._refresh_drives()
         app.processEvents()
         check("无盘时 usage 归零", win.usage_bar.value() == 0)

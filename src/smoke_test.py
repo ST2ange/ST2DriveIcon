@@ -15,6 +15,7 @@ from PySide6.QtCore import Qt, QRectF, QPointF
 from PIL import Image
 
 import main as M
+import driveicon.win32_api as W
 
 PASS = 0
 FAIL = 0
@@ -70,7 +71,8 @@ def main():
     app = QApplication(sys.argv)
     # 测试不碰真实注册表和 Explorer 刷新，避免管理员运行时污染系统
     M.MainWindow._write_registry = lambda self, letter, path: None
-    M.refresh_shell = lambda letter, rebuild_cache=True: None
+    W.refresh_shell = lambda letter, rebuild_cache=True: None
+    W.run_ie4uinit = lambda *a, **k: True
 
     print("\n[1] 基础构建")
     drives = M.scan_drives()
