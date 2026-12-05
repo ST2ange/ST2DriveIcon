@@ -12,6 +12,8 @@ from driveicon.constants import __author__, __copyright__, __license__, __versio
 from driveicon.models import *
 from driveicon.win32_api import *
 from driveicon.imaging import *
+from driveicon.session import *
+from driveicon.policy import *
 from driveicon.ui.theme import *
 from driveicon.ui.widgets import *
 from driveicon.ui.color_picker import *

@@ -219,6 +219,156 @@ def main():
         finally:
             W.get_volume_flags = orig_flags
 
+        # ---------- DrivePolicy：纯逻辑风险判定（全临时目录） ----------
+        boot_root = os.path.join(tmp, "policy_boot") + os.sep
+        os.makedirs(os.path.join(boot_root, "Sources"), exist_ok=True)
+        os.makedirs(os.path.join(boot_root, "EFI", "Microsoft", "Boot"), exist_ok=True)
+        open(os.path.join(boot_root, "bootmgr"), "wb").close()
+        open(os.path.join(boot_root, "Sources", "boot.wim"), "wb").close()
+        boot_entry = M.DriveEntry("P1", boot_root, M.DRIVE_REMOVABLE,
+                                  "PE", "FAT32", 1, 1)
+        boot_policy = M.assess_drive_policy(boot_entry, system_drive="C:")
+        check("DrivePolicy 识别 PE/引导盘",
+              boot_policy.level == M.RiskLevel.BOOT_PE
+              and boot_policy.require_confirm and boot_policy.allow_write,
+              f"-> {boot_policy}")
+
+        sys_root = os.path.join(tmp, "policy_system") + os.sep
+        os.makedirs(os.path.join(sys_root, "Windows", "System32"), exist_ok=True)
+        open(os.path.join(sys_root, "Windows", "System32", "ntoskrnl.exe"),
+             "wb").close()
+        sys_entry = M.DriveEntry("S1", sys_root, M.DRIVE_FIXED,
+                                 "Windows", "NTFS", 1, 1)
+        sys_policy = M.assess_drive_policy(sys_entry, system_drive="C:")
+        check("DrivePolicy 识别系统盘特征",
+              sys_policy.level == M.RiskLevel.SYSTEM
+              and sys_policy.require_confirm,
+              f"-> {sys_policy}")
+
+        norm_root = os.path.join(tmp, "policy_normal") + os.sep
+        os.makedirs(norm_root, exist_ok=True)
+        norm_entry = M.DriveEntry("N1", norm_root, M.DRIVE_REMOVABLE,
+                                  "普通", "NTFS", 1, 1)
+        norm_policy = M.assess_drive_policy(norm_entry, system_drive="C:")
+        check("DrivePolicy 普通盘无额外确认",
+              norm_policy.level == M.RiskLevel.NORMAL
+              and not norm_policy.require_confirm and norm_policy.allow_write,
+              f"-> {norm_policy}")
+
+        orig_ro = W.is_volume_readonly
+        W.is_volume_readonly = lambda root: True
+        try:
+            ro_policy = M.assess_drive_policy(norm_entry, system_drive="C:")
+            check("DrivePolicy 识别只读盘",
+                  ro_policy.level == M.RiskLevel.READONLY
+                  and not ro_policy.allow_write,
+                  f"-> {ro_policy}")
+        finally:
+            W.is_volume_readonly = orig_ro
+
+        # ---------- SessionStore：草稿/选中/活跃盘一致性 ----------
+        s_store = M.SessionStore()
+        s_a = M.DriveEntry("A2", os.path.join(tmp, "s_a") + os.sep,
+                           M.DRIVE_REMOVABLE, "A", "NTFS", 1, 1)
+        s_b = M.DriveEntry("B2", os.path.join(tmp, "s_b") + os.sep,
+                           M.DRIVE_REMOVABLE, "B", "NTFS", 1, 1)
+        s_store.set_drives([s_a, s_b])
+        s_store.set_selection(s_a.identity, [s_a.identity, s_b.identity])
+        s_draft = M.DriveDraft(make_qimage(size=(64, 64)),
+                               M.NormalizedCrop(0.1, 0.1, 0.8, 0.8))
+        s_store.set_draft(s_a.identity, s_draft)
+        check("SessionStore 选中/活跃/草稿一致",
+              s_store.current_drive() is s_a
+              and len(s_store.selected_drives()) == 2
+              and s_store.has_applicable_draft([s_a.identity]))
+        s_store.set_drives([s_b])
+        check("SessionStore 清理拔出盘草稿",
+              s_a.identity not in s_store.drafts
+              and s_store.current_drive() is None
+              and s_store.selected_identities == [s_b.identity])
+        s_store.set_selection(s_b.identity, [s_b.identity])
+        check("SessionStore 重新选盘",
+              s_store.current_drive() is s_b
+              and s_store.selected_identities == [s_b.identity])
+
+        # ---------- 高危策略：PE 应用确认 / 普通盘不弹窗 / 只读拦截 ----------
+        W.scan_drives = lambda: [boot_entry]
+        win._drives = [boot_entry]
+        win._refresh_drives()
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win._save_crop_state()
+        check("PE 名单行显示风险标签", "[PE/引导]" in win.drive_list.item(0).text())
+        check("PE 详情显示风险原因", "风险" in win.lbl_drive_info.text())
+
+        questions["n"] = 0
+        questions["answer"] = QMessageBox.StandardButton.No
+        win._apply_icon()
+        app.processEvents()
+        check("PE 应用拒绝时不写 ico",
+              not os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
+        check("PE 应用拒绝时不写 autorun",
+              not os.path.exists(os.path.join(boot_root, M.AUTORUN_FILENAME)))
+        check("PE 应用拒绝保留草稿",
+              win._session.get_draft(boot_entry.identity) is not None)
+        check("PE 应用触发一次高危确认", questions["n"] >= 1)
+        check("PE 恢复拒绝时不删已有文件",
+              not os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
+        questions["answer"] = QMessageBox.StandardButton.No
+        win._restore_icon()
+        check("PE 恢复高危确认可取消", questions["n"] >= 2)
+
+        questions["n"] = 0
+        questions["answer"] = QMessageBox.StandardButton.Yes
+        win._apply_icon()
+        app.processEvents()
+        check("PE 应用确认后写入 ico",
+              os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
+        check("PE 应用确认后写入 autorun",
+              os.path.exists(os.path.join(boot_root, M.AUTORUN_FILENAME)))
+
+        W.scan_drives = lambda: [norm_entry]
+        win._drives = [norm_entry]
+        win.drive_list.clear()
+        win.drive_list.addItem("N1: 普通")
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win._save_crop_state()
+        questions["n"] = 0
+        win._apply_icon()
+        app.processEvents()
+        check("普通盘应用不弹高危确认", questions["n"] == 0)
+        check("普通盘应用直接写入",
+              os.path.exists(os.path.join(norm_root, M.ICON_FILENAME)))
+
+        ro_apply_root = os.path.join(tmp, "policy_ro_apply") + os.sep
+        os.makedirs(ro_apply_root, exist_ok=True)
+        ro_apply = M.DriveEntry("R2", ro_apply_root, M.DRIVE_REMOVABLE,
+                                "只读应用", "NTFS", 1, 1)
+        W.scan_drives = lambda: [ro_apply]
+        win._drives = [ro_apply]
+        win.drive_list.clear()
+        win.drive_list.addItem("R2: 只读")
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win._save_crop_state()
+        W.is_volume_readonly = lambda root: True
+        try:
+            questions["n"] = 0
+            win._apply_icon()
+            app.processEvents()
+            check("只读盘应用被策略拦截",
+                  not os.path.exists(os.path.join(ro_apply_root, M.ICON_FILENAME)))
+            check("只读盘应用无高危弹窗", questions["n"] == 0)
+            check("只读盘应用保留草稿",
+                  win._session.get_draft(ro_apply.identity) is not None)
+            win.edit_label.setText("NEWNAME")
+            questions["n"] = 0
+            win._rename_drive()
+            check("只读盘改名被策略拦截", questions["n"] == 0)
+        finally:
+            W.is_volume_readonly = orig_ro
+
         # ---------- 卷身份 / 热插拔 ----------
         root_b = os.path.join(tmp, "drive_b") + os.sep
         os.makedirs(root_b, exist_ok=True)

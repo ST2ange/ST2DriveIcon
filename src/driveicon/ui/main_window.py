@@ -15,6 +15,8 @@ from ..win32_api import *
 from ..win32_api import _read_autorun_text
 from .. import win32_api as win32
 from ..imaging import *
+from ..session import DriveDraft, DraftStateMap, SessionStore
+from ..policy import RiskLevel, assess_drive_policy
 from .theme import *
 from .widgets import *
 from .color_picker import *
@@ -23,6 +25,8 @@ from .cropper import *
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
+        self._session = SessionStore()
+        self._draft_map = DraftStateMap(self._session)
         self.dark = detect_dark_mode()
         self.theme = THEME_DARK if self.dark else THEME_LIGHT
         self.theme_mode = "auto"                     # auto / dark / light
@@ -40,10 +44,6 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1200, 720)
         self.setAcceptDrops(True)
 
-        self._drives: List[DriveEntry] = []
-        self._current: Optional[DriveEntry] = None
-        self._crop_states: dict = {}      # 卷身份 -> 未保存的裁剪态
-
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(30)
@@ -56,6 +56,28 @@ class MainWindow(QMainWindow):
         self._load_settings()
         self._connect_system_theme()
         self._refresh_drives()
+
+    # ---------- SessionStore 兼容代理（测试与旧调用仍可读写） ----------
+
+    @property
+    def _drives(self) -> List[DriveEntry]:
+        return self._session.drives
+
+    @_drives.setter
+    def _drives(self, values: List[DriveEntry]) -> None:
+        self._session.set_drives(list(values))
+
+    @property
+    def _current(self) -> Optional[DriveEntry]:
+        return self._session.current_drive()
+
+    @_current.setter
+    def _current(self, entry: Optional[DriveEntry]) -> None:
+        self._session.set_active_drive(entry)
+
+    @property
+    def _crop_states(self) -> DraftStateMap:
+        return self._draft_map
 
     def _load_settings(self) -> None:
         mode = str(self._settings.value("theme_mode", "auto"))
@@ -169,7 +191,7 @@ class MainWindow(QMainWindow):
         self._drive_delegate = DriveRowDelegate(self.drive_list)
         self.drive_list.setItemDelegate(self._drive_delegate)
         self.drive_list.currentRowChanged.connect(self._on_drive_selected)
-        self.drive_list.itemSelectionChanged.connect(self._update_apply_enabled)
+        self.drive_list.itemSelectionChanged.connect(self._on_selection_changed)
         self.drive_list.imageDropped.connect(self._on_image_dropped)
         left_layout.addWidget(self.drive_list, 1)
 
@@ -470,9 +492,7 @@ class MainWindow(QMainWindow):
                 self._drives = []
 
             valid_identities = {d.identity for d in self._drives}
-            for identity in list(self._crop_states):
-                if identity not in valid_identities:
-                    self._crop_states.pop(identity, None)
+            # SessionStore.set_drives 已清理无效草稿；这里保留 valid 集合用于选中恢复。
 
             if not self._drives:
                 item = QListWidgetItem("未检测到可用磁盘")
@@ -487,7 +507,9 @@ class MainWindow(QMainWindow):
             for d in self._drives:
                 mark = " ★" if d.is_removable else ""
                 has_icon = " · 自定义" if drive_has_custom_icon(d.letter, d.root) else ""
-                text = f"{d.letter}:  {d.label or '无卷标'}{mark}\n{d.type_text} · {human_size(d.total)}{has_icon}"
+                policy = assess_drive_policy(d)
+                risk = f" · {policy.badge}" if policy.badge else ""
+                text = f"{d.letter}:  {d.label or '无卷标'}{mark}\n{d.type_text} · {human_size(d.total)}{has_icon}{risk}"
                 item = QListWidgetItem(text)
                 item.setSizeHint(QSize(0, 52))
                 self.drive_list.addItem(item)
@@ -526,18 +548,34 @@ class MainWindow(QMainWindow):
         self._update_radius_enabled()
         self._update_apply_enabled()
 
+    def _sync_session_selection(self) -> None:
+        identities = []
+        for item in self.drive_list.selectedItems():
+            row = self.drive_list.row(item)
+            if 0 <= row < len(self._drives):
+                identities.append(self._drives[row].identity)
+        active = self._current
+        if active is not None and any(d.identity == active.identity for d in self._drives):
+            self._session.set_selection(active.identity, identities)
+        else:
+            # 兼容测试/临时 current 不在扫描列表中的场景：保留 active_drive，只同步选中集合。
+            valid = {d.identity for d in self._drives}
+            self._session.selected_identities = [
+                identity for identity in identities if identity in valid
+            ]
+
+    def _on_selection_changed(self) -> None:
+        self._sync_session_selection()
+        self._update_apply_enabled()
+
     def _update_apply_enabled(self) -> None:
         """当前图或任一选中盘有草稿时可应用；D 预览 + E 已挂图的多选场景不能被禁用。"""
         if not hasattr(self, "btn_apply"):
             return
-        enabled = self.cropper.has_image()
-        if not enabled:
-            for item in self.drive_list.selectedItems():
-                row = self.drive_list.row(item)
-                if 0 <= row < len(self._drives):
-                    if self._crop_states.get(self._drives[row].identity) is not None:
-                        enabled = True
-                        break
+        self._sync_session_selection()
+        enabled = self.cropper.has_image() or self._session.has_applicable_draft(
+            self._session.selected_identities
+        )
         self.btn_apply.setEnabled(enabled)
 
     def _on_drive_selected(self, row: int) -> None:
@@ -567,6 +605,7 @@ class MainWindow(QMainWindow):
         self.usage_bar.setValue(int(percent * 10))
         self.usage_bar.setToolTip(f"已用 {human_size(used)} / 共 {human_size(d.total)}")
         self._render_drive_info(d, st, percent)
+        self._sync_session_selection()
 
         if not same and self._restore_crop_state(d):
             return
@@ -593,6 +632,14 @@ class MainWindow(QMainWindow):
         cfg_text = " + ".join(cfg) if cfg else "无"
         label = html.escape(d.label or "（无）")
         status = describe_icon_status_from(st)
+        policy = assess_drive_policy(d)
+        risk_html = ""
+        if policy.level != RiskLevel.NORMAL:
+            reasons = html.escape("；".join(policy.reasons))
+            risk_html = (
+                f'<span style="color:{self.theme["danger"]};">'
+                f"风险：{policy.badge} {reasons}</span><br>"
+            )
         self.lbl_drive_info.setTextFormat(Qt.TextFormat.RichText)
         self.lbl_drive_info.setText(
             f"卷标：{label}<br>"
@@ -602,26 +649,29 @@ class MainWindow(QMainWindow):
             f"可用：{human_size(d.free)}（已用 {percent:.1f}%）<br>"
             f'<span style="color:{color};">图标：{status}</span><br>'
             f'<span style="color:{ico_color};">图标文件：{ico_mark}</span><br>'
+            f"{risk_html}"
             f"生效方式：{cfg_text}"
         )
 
     def _save_crop_state(self) -> None:
-        """把当前（未保存的）裁剪态挂到对应卷身份上。"""
+        """把当前（未保存的）裁剪态写入 SessionStore。"""
         if self._current is None:
             return
         state = self.cropper.get_state()
         if state is None:
-            self._crop_states.pop(self._current.identity, None)
+            self._session.pop_draft(self._current.identity)
         else:
-            self._crop_states[self._current.identity] = state
+            self._session.set_draft(
+                self._current.identity, DriveDraft.from_state(state)
+            )
 
     def _restore_crop_state(self, entry: "DriveEntry") -> bool:
-        """若该卷有暂存的裁剪态，恢复并返回 True。"""
-        state = self._crop_states.get(entry.identity)
-        if state is None:
+        """若 SessionStore 有该卷草稿，恢复并返回 True。"""
+        draft = self._session.get_draft(entry.identity)
+        if draft is None:
             return False
+        state = draft.to_state()
         # 多选时样式同步：图片/裁剪按盘恢复，形状/弧度沿用当前全局样式
-        state = dict(state)
         state["shape"] = self.cropper.shape()
         state["radius"] = self.slider_radius.value() / 100.0
         self.cropper.set_state(state)
@@ -657,6 +707,14 @@ class MainWindow(QMainWindow):
             self._warn("磁盘已更换", f"{d.letter}: 当前挂载的不是原来那块磁盘，请刷新盘符后重新选择。")
             self._refresh_drives()
             return
+        policy = assess_drive_policy(d)
+        if not policy.allow_write:
+            self._warn(
+                "只读/写保护磁盘",
+                f"{d.letter}: 不可写入，已拒绝改名。\n\n"
+                + "\n".join(f"· {reason}" for reason in policy.reasons),
+            )
+            return
         new_label = self.edit_label.text().strip()
         if new_label == (d.label or ""):
             self.statusBar().showMessage("名称没有变化")
@@ -667,12 +725,19 @@ class MainWindow(QMainWindow):
             self._warn("名称不合法", err)
             return
 
-        if d.drive_type == DRIVE_FIXED:
+        if d.drive_type == DRIVE_FIXED or policy.require_confirm:
+            risk_note = ""
+            if policy.require_confirm:
+                risk_note = (
+                    "\n\n高危磁盘：" + policy.badge + "\n"
+                    + "\n".join(f"· {reason}" for reason in policy.reasons)
+                )
             reply = QMessageBox.question(
-                self, "确认改名",
+                self, "高危磁盘确认" if policy.require_confirm else "确认改名",
                 f"确定把 {d.letter}: 的名称从「{d.label or '（无）'}」"
                 f"改为「{new_label or '（空）'}」吗？\n\n"
-                "改名不影响磁盘数据，但按卷标识别路径的脚本可能需要调整。",
+                "改名不影响磁盘数据，但按卷标识别路径的脚本可能需要调整。"
+                f"{risk_note}",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -795,19 +860,24 @@ class MainWindow(QMainWindow):
         """拖动/缩放时合并刷新，避免每移动一像素都做一次完整合成。"""
         self._preview_timer.start()
 
+    def _sync_session_style(self) -> None:
+        self._session.style = RenderStyle(
+            shape=self.cropper.shape(),
+            radius_percent=self.slider_radius.value() / 100.0,
+            stroke_px=self._stroke_params()[0],
+            stroke_color=self._stroke_params()[1],
+            shadow=self._shadow_params(),
+        )
+        self._session.write_registry = self.chk_registry.isChecked()
+
     def _update_previews(self) -> None:
         self._preview_timer.stop()
         state = self.cropper.get_state()
         if state is None:
             return
         try:
-            style = RenderStyle(
-                shape=self.cropper.shape(),
-                radius_percent=self.slider_radius.value() / 100.0,
-                stroke_px=self._stroke_params()[0],
-                stroke_color=self._stroke_params()[1],
-                shadow=self._shadow_params(),
-            )
+            self._sync_session_style()
+            style = self._session.style
             frame = render_icon_pil(state["source_pil"], state["norm_crop"], style, 512)
             if frame is not None:
                 self.preview_256.setPixmap(pil_to_qpixmap(resize_rgba(frame, 176)))
@@ -1048,7 +1118,7 @@ class MainWindow(QMainWindow):
     def _cancel_edit(self) -> None:
         if self._current is None:
             return
-        self._crop_states.pop(self._current.identity, None)
+        self._session.pop_draft(self._current.identity)
         self._show_drive_preview(self._current)
         self.statusBar().showMessage(f"{self._current.letter}: 已取消编辑，返回图标预览")
 
@@ -1215,32 +1285,39 @@ class MainWindow(QMainWindow):
             source = qimage_to_pil(image)
         return render_cropped_pil(source, crop, 512)
 
+    def _confirm_policy(self, entry: DriveEntry, policy,
+                        action: str) -> bool:
+        if not policy.require_confirm:
+            return True
+        reasons = "\n".join(f"· {reason}" for reason in policy.reasons)
+        reply = QMessageBox.question(
+            self, "高危磁盘确认",
+            f"即将对 {entry.letter}: 执行「{action}」。\n\n"
+            f"风险级别：{policy.badge}\n{reasons}\n\n"
+            "该盘可能是系统盘或 PE/引导盘；如果盘上已有第三方 autorun.inf，"
+            "本工具会先备份再覆盖。\n\n确定继续吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return reply == QMessageBox.StandardButton.Yes
+
     def _apply_icon(self) -> None:
-        target_rows = sorted({
-            self.drive_list.row(item) for item in self.drive_list.selectedItems()
-        })
-        targets: List[DriveEntry] = []
+        self._sync_session_selection()
+        targets: List[DriveEntry] = list(self._session.selected_drives())
         if self._current is not None and not any(
             d.identity == self._current.identity for d in self._drives
         ):
             targets = [self._current]
-        else:
-            for row in target_rows:
-                if 0 <= row < len(self._drives):
-                    d = self._drives[row]
-                    if d not in targets:
-                        targets.append(d)
-            if not targets and self._current is not None:
-                targets = [self._current]
+        elif not targets and self._current is not None:
+            targets = [self._current]
 
-        # 先把当前编辑态落到暂存表，再用“目标盘状态”判断是否有图，
-        # 不能因为当前焦点盘恰好是预览态就误拦截另一块已挂图的目标盘。
+        # 先把当前编辑态落到 SessionStore，再用目标盘草稿判断是否有图。
         self._save_crop_state()
         if not targets:
             self._warn("未选择磁盘", "请先在左侧选择一个或多个目标磁盘。")
             return
-        has_any_image = any(
-            self._crop_states.get(d.identity) is not None for d in targets
+        has_any_image = self._session.has_applicable_draft(
+            [d.identity for d in targets]
         ) or self.cropper.has_image()
         if not has_any_image:
             self._warn("未导入图片", "目标磁盘都没有挂载图片，请先选择或拖入一张图片。")
@@ -1249,12 +1326,17 @@ class MainWindow(QMainWindow):
         current_identity = self._current.identity if self._current is not None else None
         current_had_state = (
             current_identity is not None
-            and self._crop_states.get(current_identity) is not None
+            and self._session.get_draft(current_identity) is not None
         )
         stroke_px, stroke_color = self._stroke_params()
         shape = self.cropper.shape()
         radius = self.slider_radius.value() / 100.0
         shadow = self._shadow_params()
+        self._session.style = RenderStyle(
+            shape=shape, radius_percent=radius, stroke_px=stroke_px,
+            stroke_color=stroke_color, shadow=shadow,
+        )
+        self._session.write_registry = self.chk_registry.isChecked()
 
         ok: List[Tuple[DriveEntry, dict]] = []
         failed: List[str] = []
@@ -1265,12 +1347,21 @@ class MainWindow(QMainWindow):
             if not self._entry_identity_ok(d):
                 failed.append(f"{d.letter}: 磁盘已更换")
                 continue
-            state = self._crop_states.get(d.identity)
-            if state is None:
+            policy = assess_drive_policy(d)
+            if not policy.allow_write:
+                failed.append(
+                    f"{d.letter}: 只读/写保护，已拒绝（{'；'.join(policy.reasons)}）"
+                )
+                continue
+            if not self._confirm_policy(d, policy, "应用图标"):
+                failed.append(f"{d.letter}: 用户取消高危磁盘操作")
+                continue
+            draft = self._session.get_draft(d.identity)
+            if draft is None:
                 failed.append(f"{d.letter}: 没有挂载图片")
                 continue
             try:
-                pil = self._render_state_base(state)
+                pil = self._render_state_base(draft.to_state())
                 if pil is None:
                     failed.append(f"{d.letter}: 裁剪区域无效")
                     continue
@@ -1279,7 +1370,7 @@ class MainWindow(QMainWindow):
                     refresh=False,
                 )
                 ok.append((d, info))
-                self._crop_states.pop(d.identity, None)
+                self._session.pop_draft(d.identity)
             except Exception as exc:
                 failed.append(f"{d.letter}: {exc}")
 
@@ -1481,10 +1572,25 @@ class MainWindow(QMainWindow):
             self._refresh_drives()
             return
 
+        policy = assess_drive_policy(d)
+        if not policy.allow_write:
+            self._warn(
+                "只读/写保护磁盘",
+                f"{d.letter}: 不可写入，已拒绝恢复操作。\n\n"
+                + "\n".join(f"· {reason}" for reason in policy.reasons),
+            )
+            return
+        risk_note = ""
+        if policy.require_confirm:
+            risk_note = (
+                "\n\n高危磁盘：" + policy.badge + "\n"
+                + "\n".join(f"· {reason}" for reason in policy.reasons)
+            )
         reply = QMessageBox.question(
             self, "恢复默认图标",
             f"将从 {d.letter}: 删除本工具生成的图标文件、autorun.inf 和注册表配置"
-            "（如有），并还原之前备份的第三方 autorun.inf。\n\n确定继续吗？",
+            "（如有），并还原之前备份的第三方 autorun.inf。"
+            f"{risk_note}\n\n确定继续吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1553,7 +1659,7 @@ class MainWindow(QMainWindow):
                 pass
 
             win32.refresh_shell(d.letter)
-            self._crop_states.pop(d.identity, None)
+            self._session.pop_draft(d.identity)
             self._refresh_drives(save_current=False)
             self._show_drive_preview(d)
             self.statusBar().showMessage(f"{d.letter}: 已恢复默认图标")
