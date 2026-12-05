@@ -8,6 +8,8 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
+import time
 from ctypes import wintypes
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -86,6 +88,7 @@ def main():
         M.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: tmp)
         try:
             win.btn_export.click()
+            win.wait_for_tasks()
             app.processEvents()
         finally:
             M.QFileDialog.getExistingDirectory = orig_dir
@@ -115,6 +118,7 @@ def main():
         check("main 门面保留公共导出",
               hasattr(M, "MainWindow") and hasattr(M, "NormalizedCrop")
               and hasattr(M, "render_cropped_pil") and hasattr(M, "refresh_shell"))
+        check("main 门面导出 IconWriter", hasattr(M, "IconWriter"))
         check("resource app.ico 可定位", os.path.exists(M.resource_path("app.ico")),
               M.resource_path("app.ico"))
         check("resource check.png 可定位", os.path.exists(M.resource_path("check.png")),
@@ -304,6 +308,7 @@ def main():
         questions["n"] = 0
         questions["answer"] = QMessageBox.StandardButton.No
         win._apply_icon()
+        win.wait_for_tasks()
         app.processEvents()
         check("PE 应用拒绝时不写 ico",
               not os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
@@ -316,11 +321,13 @@ def main():
               not os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
         questions["answer"] = QMessageBox.StandardButton.No
         win._restore_icon()
+        win.wait_for_tasks()
         check("PE 恢复高危确认可取消", questions["n"] >= 2)
 
         questions["n"] = 0
         questions["answer"] = QMessageBox.StandardButton.Yes
         win._apply_icon()
+        win.wait_for_tasks()
         app.processEvents()
         check("PE 应用确认后写入 ico",
               os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
@@ -336,6 +343,7 @@ def main():
         win._save_crop_state()
         questions["n"] = 0
         win._apply_icon()
+        win.wait_for_tasks()
         app.processEvents()
         check("普通盘应用不弹高危确认", questions["n"] == 0)
         check("普通盘应用直接写入",
@@ -356,6 +364,7 @@ def main():
         try:
             questions["n"] = 0
             win._apply_icon()
+            win.wait_for_tasks()
             app.processEvents()
             check("只读盘应用被策略拦截",
                   not os.path.exists(os.path.join(ro_apply_root, M.ICON_FILENAME)))
@@ -637,6 +646,7 @@ def main():
         M.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: tmp)
         try:
             win._export_ico()
+            win.wait_for_tasks()
         finally:
             M.QFileDialog.getExistingDirectory = orig_dir
         lico = os.path.join(tmp, "driveicon_L", "icon.ico")
@@ -655,6 +665,7 @@ def main():
         M.QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: tmp)
         try:
             win._export_ico()
+            win.wait_for_tasks()
         finally:
             M.QFileDialog.getExistingDirectory = orig_dir
         eico = os.path.join(tmp, "driveicon_E2", "icon.ico")
@@ -758,6 +769,7 @@ def main():
         questions["answer"] = QMessageBox.StandardButton.Yes
         win._crop_states[re_.identity] = None
         win._restore_icon()
+        win.wait_for_tasks()
         app.processEvents()
         check("恢复默认需要确认", questions["n"] >= 2, f"-> {questions['n']}")
         check("恢复默认清理当前裁剪草稿", re_.identity not in win._crop_states)
@@ -784,6 +796,7 @@ def main():
         win._drives = [rr_e]
         win._current = rr_e
         win._restore_icon()
+        win.wait_for_tasks()
         app.processEvents()
         check("恢复默认清理自家 ico",
               not os.path.exists(os.path.join(rr, M.ICON_FILENAME)))
@@ -858,6 +871,7 @@ def main():
         W.run_ie4uinit = lambda *a, **k: run_calls.__setitem__("n", run_calls["n"] + 1) or True
         win.chk_registry.setChecked(False)
         win._apply_icon()
+        win.wait_for_tasks()
         app.processEvents()
         check("多选应用写入 D3", os.path.exists(os.path.join(d1.root, M.ICON_FILENAME)))
         check("多选应用写入 D4", os.path.exists(os.path.join(d2.root, M.ICON_FILENAME)))
@@ -905,6 +919,7 @@ def main():
             lambda *a, **k: messages.append(a[2] if len(a) > 2 else ""))
         try:
             win._apply_icon()
+            win.wait_for_tasks()
             app.processEvents()
         finally:
             M.QMessageBox.information = info_stub
@@ -933,13 +948,14 @@ def main():
         def fail_write(*_args, **_kwargs):
             raise PermissionError("mock readonly")
 
-        orig_write = win._write_icon_to
-        win._write_icon_to = fail_write
+        orig_write = win._writer.write_drive
+        win._writer.write_drive = fail_write
         try:
             win._apply_icon()
+            win.wait_for_tasks()
             app.processEvents()
         finally:
-            win._write_icon_to = orig_write
+            win._writer.write_drive = orig_write
         check("写入失败保留当前盘草稿",
               fail_state is not None
               and win._crop_states.get(fail_entry.identity) is not None
@@ -953,6 +969,184 @@ def main():
         win._refresh_drives(save_current=False)
         app.processEvents()
         check("刷新清理幽灵裁剪状态", "Z:GHOST" not in win._crop_states)
+
+        # ---------- 第 4 步：写盘事务失败补偿 ----------
+        tx1 = os.path.join(tmp, "tx_existing") + os.sep
+        os.makedirs(tx1, exist_ok=True)
+        tx_entry = M.DriveEntry("X8", tx1, M.DRIVE_REMOVABLE, "事务已有", "NTFS", 1, 1)
+        old_ico = os.path.join(tx1, M.ICON_FILENAME)
+        M.save_multi_size_ico(make_pil((10, 20, 30, 255)), old_ico,
+                              M.SHAPE_SQUARE, 0.0)
+        old_ico_bytes = open(old_ico, "rb").read()
+        old_inf_bytes = "[Autorun]\r\nIcon=WEPE.ICO,0\r\n".encode("utf-16")
+        with open(os.path.join(tx1, M.AUTORUN_FILENAME), "wb") as f:
+            f.write(old_inf_bytes)
+
+        wtx = M.IconWriter()
+        real_replace = wtx._replace_file
+
+        def fail_inf_replace(src, dst):
+            if os.path.basename(dst).lower() == M.AUTORUN_FILENAME.lower():
+                raise OSError("mock autorun replace failure")
+            return real_replace(src, dst)
+
+        wtx._replace_file = fail_inf_replace
+        tx_error = None
+        try:
+            wtx.write_drive(tx_entry, make_pil((200, 30, 30, 255)),
+                            M.RenderStyle(), write_registry=False, refresh=False)
+        except OSError as exc:
+            tx_error = exc
+        check("事务失败确实抛出", tx_error is not None, f"-> {tx_error}")
+        check("事务失败还原旧 ico 字节",
+              os.path.exists(old_ico) and open(old_ico, "rb").read() == old_ico_bytes)
+        check("事务失败还原第三方 autorun",
+              open(os.path.join(tx1, M.AUTORUN_FILENAME), "rb").read() == old_inf_bytes)
+        check("事务失败清理 .tmp/.txn_bak",
+              not glob.glob(os.path.join(tx1, "*.tmp"))
+              and not glob.glob(os.path.join(tx1, "*.txn_bak")))
+        check("事务失败清理本轮第三方备份",
+              not glob.glob(os.path.join(tx1, "autorun_backup_*.inf")))
+
+        tx2 = os.path.join(tmp, "tx_absent") + os.sep
+        os.makedirs(tx2, exist_ok=True)
+        tx_absent = M.DriveEntry("X9", tx2, M.DRIVE_REMOVABLE, "事务无旧", "NTFS", 1, 1)
+        wtx2 = M.IconWriter()
+        real_replace2 = wtx2._replace_file
+
+        def fail_inf_replace2(src, dst):
+            if os.path.basename(dst).lower() == M.AUTORUN_FILENAME.lower():
+                raise OSError("mock autorun replace failure")
+            return real_replace2(src, dst)
+
+        wtx2._replace_file = fail_inf_replace2
+        try:
+            wtx2.write_drive(tx_absent, make_pil((30, 200, 30, 255)),
+                             M.RenderStyle(), write_registry=False, refresh=False)
+        except OSError:
+            pass
+        check("事务失败时新建 ico 被清理",
+              not os.path.exists(os.path.join(tx2, M.ICON_FILENAME)))
+        check("事务失败时新建 autorun 不残留",
+              not os.path.exists(os.path.join(tx2, M.AUTORUN_FILENAME)))
+        check("事务失败无临时文件残留",
+              not glob.glob(os.path.join(tx2, "*.tmp"))
+              and not glob.glob(os.path.join(tx2, "*.txn_bak")))
+
+        # ---------- 第 4 步：真实 QThread 异步 + 只读盘保留草稿 ----------
+        a_root = os.path.join(tmp, "async_ok") + os.sep
+        ro_root = os.path.join(tmp, "async_ro") + os.sep
+        os.makedirs(a_root, exist_ok=True)
+        os.makedirs(ro_root, exist_ok=True)
+        a_entry = M.DriveEntry("A8", a_root, M.DRIVE_REMOVABLE, "异步正常", "NTFS", 1, 1)
+        ro_entry = M.DriveEntry("R8", ro_root, M.DRIVE_REMOVABLE, "异步只读", "NTFS", 1, 1)
+        W.scan_drives = lambda: [a_entry, ro_entry]
+        win._drives = [a_entry, ro_entry]
+        win.drive_list.clear()
+        win.drive_list.addItem("A8: 异步正常")
+        win.drive_list.addItem("R8: 异步只读")
+        win.drive_list.setCurrentRow(1)
+        win._load_image(img_path)
+        win._save_crop_state()
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        win._save_crop_state()
+        win.drive_list.item(1).setSelected(True)
+        win.drive_list.item(0).setSelected(True)
+
+        orig_ro_check = W.is_volume_readonly
+        W.is_volume_readonly = (
+            lambda root: os.path.abspath(root) == os.path.abspath(ro_root)
+        )
+        gate = threading.Event()
+        orig_async_write = win._writer.write_drive
+
+        def slow_write(*args, **kwargs):
+            gate.wait(2.0)
+            return orig_async_write(*args, **kwargs)
+
+        win._writer.write_drive = slow_write
+        async_info = M.QMessageBox.information
+        M.QMessageBox.information = staticmethod(lambda *a, **k: 0)
+        try:
+            win.chk_registry.setChecked(False)
+            win._apply_icon()
+            check("异步应用期间 I/O 忙碌", win._io_busy and win._io_thread is not None)
+            check("异步应用期间操作按钮锁定",
+                  not win.btn_apply.isEnabled() and not win.btn_export.isEnabled()
+                  and not win.drive_list.isEnabled())
+            gate.set()
+            completed = win.wait_for_tasks()
+            check("wait_for_tasks 等待真实异步线程", completed)
+            check("异步应用完成恢复按钮",
+                  win.btn_export.isEnabled() and win.drive_list.isEnabled()
+                  and win._io_thread is None)
+            check("异步正常盘写入 ico",
+                  os.path.exists(os.path.join(a_root, M.ICON_FILENAME)))
+            check("异步只读盘未写入",
+                  not os.path.exists(os.path.join(ro_root, M.ICON_FILENAME)))
+            check("异步正常盘清理草稿",
+                  win._session.get_draft(a_entry.identity) is None)
+            check("异步只读盘保留草稿",
+                  win._session.get_draft(ro_entry.identity) is not None)
+        finally:
+            gate.set()
+            win._writer.write_drive = orig_async_write
+            W.is_volume_readonly = orig_ro_check
+            M.QMessageBox.information = async_info
+            win._io_busy = False
+
+        # ---------- 第 4 步：预览 generation_id 过时丢弃 ----------
+        win._preview_timer.stop()
+        old_img = QImage(8, 8, QImage.Format.Format_RGBA8888)
+        old_img.fill(QColor(255, 0, 0, 255))
+        new_img = QImage(8, 8, QImage.Format.Format_RGBA8888)
+        new_img.fill(QColor(0, 0, 255, 255))
+        win.preview_256.setPixmap(M.QPixmap.fromImage(old_img))
+        old_key = win.preview_256._pm.cacheKey()
+        win._preview_gen = 50
+        win._on_preview_ready(49, new_img)
+        check("旧 generation 帧被丢弃",
+              win.preview_256._pm.cacheKey() == old_key)
+        win._on_preview_ready(50, new_img)
+        check("最新 generation 帧可更新",
+              win.preview_256._pm.toImage().pixelColor(0, 0).blue() >= 200)
+
+        # 真实 QThreadPool 预览任务也能回到主线程
+        win._load_image(img_path)
+        win._save_crop_state()
+        win._preview_timer.stop()
+        old_gen = win._preview_gen
+        win._start_async_preview()
+        check("预览异步任务已投递", win.wait_for_tasks())
+        check("QThreadPool 预览完成并更新主线程",
+              win._preview_gen > old_gen and win.preview_256._pm is not None)
+
+        # ---------- 第 4 步：WM_DEVICECHANGE 防抖 / 忙碌延后 ----------
+        scan_calls = {"n": 0}
+        orig_scan = W.scan_drives
+        W.scan_drives = lambda: scan_calls.__setitem__("n", scan_calls["n"] + 1) or win._drives
+        msg = wintypes.MSG()
+        msg.message = 0x0219
+        msg.wParam = 0x8000
+        win.nativeEvent("windows_generic_MSG", ctypes.addressof(msg))
+        check("WM_DEVICECHANGE 启动防抖定时器", win._hotplug_timer.isActive())
+        deadline = time.monotonic() + 0.8
+        while win._hotplug_timer.isActive() and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.02)
+        check("防抖到期自动刷新", scan_calls["n"] >= 1)
+        win._hotplug_timer.stop()
+        win._pending_hotplug_refresh = False
+        win._io_busy = True
+        win._on_hotplug_refresh()
+        check("I/O 忙碌时热插拔延后", win._pending_hotplug_refresh)
+        win._io_busy = False
+        win._on_hotplug_refresh()
+        check("I/O 空闲后热插拔补刷", scan_calls["n"] >= 2)
+        win.nativeEvent("windows_generic_MSG", 0)
+        check("nativeEvent 非法指针不崩溃", True)
+        W.scan_drives = orig_scan
 
         # ---------- 空盘 UI 复位 ----------
         W.scan_drives = lambda: []

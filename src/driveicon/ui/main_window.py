@@ -6,6 +6,9 @@ import logging
 import os
 import shutil
 import time
+import ctypes
+import threading
+from ctypes import wintypes
 from typing import List, Optional, Tuple
 from PIL import Image
 from ..qt_compat import *
@@ -17,16 +20,141 @@ from .. import win32_api as win32
 from ..imaging import *
 from ..session import DriveDraft, DraftStateMap, SessionStore
 from ..policy import RiskLevel, assess_drive_policy
+from ..writer import IconWriter
 from .theme import *
 from .widgets import *
 from .color_picker import *
 from .cropper import *
+
+
+class PreviewSignals(QObject):
+    ready = Signal(int, QImage)
+
+
+class PreviewTask(QRunnable):
+    """纯 PIL/QImage 预览任务；绝不创建 QPixmap 或访问控件。"""
+
+    def __init__(self, gen_id: int, source_pil, norm_crop, style):
+        super().__init__()
+        self.gen_id = gen_id
+        self.source_pil = source_pil
+        self.norm_crop = norm_crop
+        self.style = style
+        self.signals = PreviewSignals()
+        self.setAutoDelete(True)
+
+    def run(self):
+        try:
+            frame = render_icon_pil(self.source_pil, self.norm_crop, self.style, 512)
+            if frame is None:
+                return
+            frame = resize_rgba(frame, 176)
+            self.signals.ready.emit(self.gen_id, pil_to_qimage(frame))
+        except Exception:
+            logging.exception("async preview failed")
+
+
+class IOWorker(QThread):
+    """后台 I/O Worker：仅做业务/PIL/文件操作，不触碰任何控件。"""
+
+    progress = Signal(str)
+    result = Signal(object)
+
+    def __init__(self, mode, jobs, writer, cancel_event,
+                 registry_writer=None, delete_registry=None,
+                 refresh_shell=None, run_ie4uinit=None, parent=None):
+        super().__init__(parent)
+        self.mode = mode
+        self.jobs = jobs
+        self.writer = writer
+        self.cancel_event = cancel_event
+        self.cancel_requested = cancel_event
+        self.registry_writer = registry_writer
+        self.delete_registry = delete_registry
+        self.refresh_shell = refresh_shell
+        self.run_ie4uinit = run_ie4uinit
+
+    def run(self):
+        try:
+            if self.mode == "apply":
+                self._run_apply()
+            elif self.mode == "restore":
+                self._run_restore()
+            elif self.mode == "export":
+                self._run_export()
+        except Exception as exc:
+            logging.exception("I/O worker failed")
+            self.result.emit({"mode": self.mode, "fatal": str(exc)})
+
+    def _run_apply(self):
+        ok, failed = [], []
+        total = len(self.jobs)
+        for index, job in enumerate(self.jobs, 1):
+            if self.cancel_event.is_set():
+                failed.append("已取消剩余磁盘")
+                break
+            entry = job["entry"]
+            self.progress.emit(f"正在写入 {entry.letter}: ({index}/{total})…")
+            try:
+                base = render_cropped_pil(job["source_pil"], job["crop"], 512)
+                if base is None:
+                    raise ValueError("裁剪区域无效")
+                info = self.writer.write_drive(
+                    entry, base, job["style"],
+                    write_registry=job["write_registry"],
+                    registry_writer=self.registry_writer,
+                    refresh_shell=None, refresh=False,
+                )
+                ok.append((entry, info))
+            except Exception as exc:
+                failed.append(f"{entry.letter}: {exc}")
+
+        for entry, _info in ok:
+            if self.refresh_shell is not None:
+                self.refresh_shell(entry.letter, rebuild_cache=False)
+        if ok and self.run_ie4uinit is not None:
+            self.run_ie4uinit()
+        self.result.emit({"mode": "apply", "ok": ok, "failed": failed,
+                          "canceled": self.cancel_event.is_set()})
+
+    def _run_restore(self):
+        ok, failed = [], []
+        total = len(self.jobs)
+        for index, entry in enumerate(self.jobs, 1):
+            if self.cancel_event.is_set():
+                failed.append("已取消剩余磁盘")
+                break
+            self.progress.emit(f"正在恢复 {entry.letter}: ({index}/{total})…")
+            try:
+                info = self.writer.restore_drive(
+                    entry, delete_registry=self.delete_registry,
+                    refresh_shell=None, refresh=False,
+                )
+                ok.append((entry, info))
+            except Exception as exc:
+                failed.append(f"{entry.letter}: {exc}")
+        for entry, _info in ok:
+            if self.refresh_shell is not None:
+                self.refresh_shell(entry.letter, rebuild_cache=False)
+        if ok and self.run_ie4uinit is not None:
+            self.run_ie4uinit()
+        self.result.emit({"mode": "restore", "ok": ok, "failed": failed,
+                          "canceled": self.cancel_event.is_set()})
+
+    def _run_export(self):
+        job = self.jobs[0]
+        self.progress.emit("正在导出图标文件…")
+        info = self.writer.export_folder(**job)
+        self.result.emit({"mode": "export", "ok": [info], "failed": [],
+                          "canceled": self.cancel_event.is_set()})
+
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self._session = SessionStore()
         self._draft_map = DraftStateMap(self._session)
+        self._writer = IconWriter()
         self.dark = detect_dark_mode()
         self.theme = THEME_DARK if self.dark else THEME_LIGHT
         self.theme_mode = "auto"                     # auto / dark / light
@@ -47,7 +175,18 @@ class MainWindow(QMainWindow):
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(30)
-        self._preview_timer.timeout.connect(self._update_previews)
+        self._preview_timer.timeout.connect(self._start_async_preview)
+        self._preview_gen = 0
+        self._preview_pool = QThreadPool(self)
+        self._preview_pool.setMaxThreadCount(2)
+        self._io_thread = None
+        self._io_busy = False
+        self._pending_hotplug_refresh = False
+        self._io_cancel = threading.Event()
+        self._hotplug_timer = QTimer(self)
+        self._hotplug_timer.setSingleShot(True)
+        self._hotplug_timer.setInterval(350)
+        self._hotplug_timer.timeout.connect(self._on_hotplug_refresh)
 
         self._settings = QSettings("ST2ange", "DriveIconStudio")
 
@@ -870,8 +1009,33 @@ class MainWindow(QMainWindow):
         )
         self._session.write_registry = self.chk_registry.isChecked()
 
-    def _update_previews(self) -> None:
+    def _start_async_preview(self) -> None:
         self._preview_timer.stop()
+        state = self.cropper.get_state()
+        if state is None:
+            return
+        self._sync_session_style()
+        self._preview_gen += 1
+        gen_id = self._preview_gen
+        source = state["source_pil"].copy()
+        norm = NormalizedCrop(
+            state["norm_crop"].x, state["norm_crop"].y,
+            state["norm_crop"].w, state["norm_crop"].h,
+            state["norm_crop"].zoom, state["norm_crop"].lock_aspect,
+        ).clamp()
+        task = PreviewTask(gen_id, source, norm, self._session.style)
+        task.signals.ready.connect(self._on_preview_ready)
+        self._preview_pool.start(task)
+
+    def _on_preview_ready(self, gen_id: int, image: QImage) -> None:
+        if gen_id != self._preview_gen:
+            return
+        self.preview_256.setPixmap(QPixmap.fromImage(image))
+
+    def _update_previews(self) -> None:
+        """同步预览入口：首次载入/测试直接调用；同时作废在途异步帧。"""
+        self._preview_timer.stop()
+        self._preview_gen += 1
         state = self.cropper.get_state()
         if state is None:
             return
@@ -1145,110 +1309,21 @@ class MainWindow(QMainWindow):
 
     def _write_icon_to(self, entry, pil, shape, radius, stroke_px, stroke_color,
                        shadow, refresh: bool = True) -> dict:
-        """把当前图标写入指定磁盘，返回结果信息（不弹窗，供单个/批量复用）。
-
-        ico 和 autorun.inf 都先写同目录临时文件，再 os.replace 原子替换；
-        文件被占用时原文件保持不变。
-        """
-        root = entry.root
-        ico_path = os.path.join(root, ICON_FILENAME)
-        inf_path = os.path.join(root, AUTORUN_FILENAME)
-        suffix = f".{os.getpid()}.tmp"
-        tmp_ico = ico_path + suffix
-        tmp_inf = inf_path + suffix
-
-        if not os.access(root, os.W_OK):
-            raise PermissionError(f"{entry.letter}: 处于只读或写保护状态")
-        if win32.is_volume_readonly(root):
-            raise PermissionError(f"{entry.letter}: 该卷标记为只读（FILE_READ_ONLY_VOLUME）")
-
-        if entry.serial:
-            _label, _fs, current_serial = win32.get_volume_info(root)
-            if current_serial and current_serial != entry.serial:
-                raise OSError(f"{entry.letter}: 磁盘已更换，请刷新盘符后重试")
-
-        clear_file_attributes(ico_path)
-        clear_file_attributes(inf_path)
-        for tmp in (tmp_ico, tmp_inf):
-            clear_file_attributes(tmp)
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-
-        legacy_path = os.path.join(root, LEGACY_ICON_FILENAME)
-        if os.path.exists(legacy_path):
-            clear_file_attributes(legacy_path)
-            try:
-                os.remove(legacy_path)
-            except OSError:
-                pass
-
-        # 覆盖前不额外保留上一版 ico；需要保留请自行备份
-        backup_note = ""
-        if os.path.exists(inf_path):
-            existing = _read_autorun_text(entry.letter, root)
-            if AUTORUN_MARKER not in existing and existing.strip():
-                bak = os.path.join(
-                    root, f"autorun_backup_{time.strftime('%Y%m%d_%H%M%S')}.inf"
-                )
-                try:
-                    shutil.copy2(inf_path, bak)
-                    backup_note = f"\n原有 autorun.inf 已备份为：{os.path.basename(bak)}"
-                except OSError:
-                    pass
-
-        label = safe_autorun_label((entry.label or "").strip())
-        content = f"{AUTORUN_MARKER}\r\n[Autorun]\r\nIcon={ICON_FILENAME},0\r\n"
-        if label:
-            content += f"Label={label}\r\n"
-
-        try:
-            save_multi_size_ico(pil, tmp_ico, shape, radius, stroke_px, stroke_color, shadow)
-            with open(tmp_inf, "w", encoding="utf-16", newline="") as f:
-                f.write(content)
-            set_hidden_system(tmp_ico)
-            set_hidden_system(tmp_inf)
-
-            # 两个文件都准备好后再替换，尽量缩小半成品窗口
-            clear_file_attributes(ico_path)
-            clear_file_attributes(inf_path)
-            os.replace(tmp_ico, ico_path)
-            os.replace(tmp_inf, inf_path)
-        finally:
-            for tmp in (tmp_ico, tmp_inf):
-                if os.path.exists(tmp):
-                    clear_file_attributes(tmp)
-                    try:
-                        os.remove(tmp)
-                    except OSError:
-                        pass
-
-        set_hidden_system(ico_path)
-        set_hidden_system(inf_path)
-
-        reg_msg = ""
-        if self.chk_registry.isChecked():
-            if entry.drive_type == DRIVE_FIXED:
-                try:
-                    self._write_registry(entry.letter, ico_path)
-                    reg_msg = f"已写入 HKLM\\{DRIVEICONS_REG_PATH}\\{entry.letter}\\DefaultIcon"
-                except PermissionError:
-                    reg_msg = "未写入（需要管理员权限）"
-                except Exception as exc:
-                    reg_msg = f"写入失败：{exc}"
-            else:
-                reg_msg = "已跳过（可移动盘仅用 autorun）"
-        else:
-            reg_msg = "已跳过（未勾选）"
-
-        if refresh:
-            win32.refresh_shell(entry.letter)
+        """兼容旧调用的同步写盘入口；真实事务在 IconWriter。"""
+        info = self._writer.write_drive(
+            entry, pil,
+            RenderStyle(shape=shape, radius_percent=radius, stroke_px=stroke_px,
+                        stroke_color=stroke_color, shadow=shadow),
+            write_registry=self.chk_registry.isChecked(),
+            registry_writer=self._write_registry,
+            refresh_shell=lambda letter: win32.refresh_shell(letter),
+            refresh=refresh,
+        )
         return {
-            "ico_path": ico_path,
-            "inf_path": inf_path,
-            "reg_msg": reg_msg,
-            "backup_note": backup_note,
+            "ico_path": info.ico_path,
+            "inf_path": info.inf_path,
+            "reg_msg": info.reg_msg,
+            "backup_note": info.backup_note,
         }
 
     def _crop_from_state(self, state: dict):
@@ -1301,7 +1376,214 @@ class MainWindow(QMainWindow):
         )
         return reply == QMessageBox.StandardButton.Yes
 
+    # ---------- I/O Worker 调度 / 线程安全边界 ----------
+
+    def _set_io_busy(self, busy: bool) -> None:
+        self._io_busy = busy
+        for widget in (self.btn_apply, self.btn_export, self.btn_restore,
+                       self.btn_rename, self.edit_label, self.drive_list):
+            widget.setEnabled(not busy)
+        self.btn_elevate.setEnabled(not busy)
+        if not busy:
+            current = self._current
+            self.edit_label.setEnabled(current is not None)
+            self.btn_rename.setEnabled(current is not None)
+            self.btn_export.setEnabled(True)
+            self.btn_restore.setEnabled(True)
+            self._update_apply_enabled()
+
+    def _start_io_worker(self, mode: str, jobs: list, context: dict) -> bool:
+        if self._io_thread is not None and self._io_thread.isRunning():
+            self.statusBar().showMessage("已有后台任务正在执行")
+            return False
+        self._io_cancel.clear()
+        worker = IOWorker(
+            mode, jobs, self._writer, self._io_cancel,
+            registry_writer=self._write_registry,
+            delete_registry=self._delete_registry,
+            refresh_shell=win32.refresh_shell,
+            run_ie4uinit=win32.run_ie4uinit,
+            parent=self,
+        )
+        self._io_context = context
+        worker.progress.connect(self.statusBar().showMessage)
+        worker.result.connect(self._on_io_result)
+        worker.finished.connect(self._on_io_finished)
+        self._io_thread = worker
+        self._set_io_busy(True)
+        try:
+            worker.start()
+        except Exception as exc:
+            self._io_thread = None
+            self._io_context = None
+            self._set_io_busy(False)
+            self._warn("无法启动后台任务", str(exc))
+            return False
+        return True
+
+    def _on_io_result(self, result: dict) -> None:
+        context = getattr(self, "_io_context", {}) or {}
+        mode = result.get("mode")
+        try:
+            if mode == "apply":
+                self._finish_apply(result, context)
+            elif mode == "restore":
+                self._finish_restore(result, context)
+            elif mode == "export":
+                self._finish_export(result, context)
+            elif result.get("fatal"):
+                self._warn("后台任务失败", result["fatal"])
+        finally:
+            self._io_context = None
+
+    def _on_io_finished(self) -> None:
+        worker = self._io_thread
+        self._io_thread = None
+        self._set_io_busy(False)
+        if worker is not None:
+            worker.deleteLater()
+        if self._pending_hotplug_refresh:
+            self._pending_hotplug_refresh = False
+            QTimer.singleShot(0, self._on_hotplug_refresh)
+
+    def cancel_io(self) -> None:
+        self._io_cancel.set()
+        self.statusBar().showMessage("已请求取消；当前磁盘写完后停止")
+
+    def wait_for_tasks(self, timeout_ms: int = 10000) -> bool:
+        """等待预览池与 I/O 线程完成，并处理排队的主线程信号。"""
+        deadline = time.monotonic() + max(1, timeout_ms) / 1000.0
+        remaining = max(0, int((deadline - time.monotonic()) * 1000))
+        self._preview_pool.waitForDone(remaining)
+        QApplication.processEvents()
+        while time.monotonic() < deadline:
+            thread = self._io_thread
+            if thread is not None and thread.isRunning():
+                thread.wait(50)
+            QApplication.processEvents()
+            if not self._io_busy and (thread is None or not thread.isRunning()):
+                break
+            QThread.msleep(5)
+        remaining = max(0, int((deadline - time.monotonic()) * 1000))
+        self._preview_pool.waitForDone(remaining)
+        QApplication.processEvents()
+        return not self._io_busy and (
+            self._io_thread is None or not self._io_thread.isRunning()
+        )
+
+    def _finish_apply(self, result: dict, context: dict) -> None:
+        ok = result.get("ok", [])
+        failed = list(context.get("failed", [])) + list(result.get("failed", []))
+        if result.get("fatal"):
+            failed.append(result["fatal"])
+        for entry, _info in ok:
+            self._session.pop_draft(entry.identity)
+        self._refresh_drives(save_current=False)
+        current_identity = context.get("current_identity")
+        current_ok = any(d.identity == current_identity for d, _info in ok)
+        if self._current is not None and (
+            current_ok or not context.get("current_had_state")
+        ):
+            self._show_drive_preview(self._current)
+
+        if len(context.get("targets", [])) == 1 and len(ok) == 1:
+            d, info = ok[0]
+            shape = context["style"].shape
+            shape_name = SHAPE_LABELS[shape]
+            if shape == SHAPE_ROUNDED:
+                shape_name += f" {round(context['style'].radius_percent * 100)}%"
+            detail = (
+                f"目标盘符：{d.letter}:\n"
+                f"裁剪形状：{shape_name}\n\n"
+                f"图标文件：\n{info.ico_path}\n\n"
+                f"配置文件：\n{info.inf_path}\n"
+            )
+            if info.reg_msg:
+                detail += f"\n注册表：{info.reg_msg}\n"
+            if info.backup_note:
+                detail += info.backup_note
+            detail += "\n若仍显示旧图标，按 F5 或重新打开资源管理器。"
+            self.statusBar().showMessage(f"{d.letter}: 图标已应用")
+            QMessageBox.information(self, "应用成功", detail)
+        else:
+            msg = "已写入：" + (
+                "、".join(f"{d.letter}:" for d, _info in ok) if ok else "无"
+            )
+            if failed:
+                msg += "\n\n失败：\n" + "\n".join(failed)
+            self.statusBar().showMessage(
+                f"应用完成：成功 {len(ok)} 个，失败 {len(failed)} 个"
+            )
+            QMessageBox.information(self, "应用完成", msg)
+
+    def _finish_restore(self, result: dict, context: dict) -> None:
+        failed = result.get("failed", [])
+        if not result.get("ok"):
+            detail = result.get("fatal") or ("\n".join(failed) if failed else "操作失败")
+            self.statusBar().showMessage("恢复完成：0 个成功")
+            QMessageBox.information(self, "恢复默认图标", detail)
+            return
+        d, info = result["ok"][0]
+        self._session.pop_draft(d.identity)
+        self._refresh_drives(save_current=False)
+        self._show_drive_preview(d)
+        self.statusBar().showMessage(f"{d.letter}: 已恢复默认图标")
+        msg = (
+            "已清理：\n\n" + "\n".join(f"· {x}" for x in info["removed"])
+            if info["removed"] else "没有需要清理的内容。"
+        )
+        if info.get("restored_note"):
+            msg += info["restored_note"]
+        if info.get("reg_denied"):
+            msg += (
+                "\n\n注意：注册表项未能删除，需要管理员权限。\n"
+                "请点右侧「以管理员身份重启」后重试。"
+            )
+        QMessageBox.information(self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:")
+
+    def _finish_export(self, result: dict, context: dict) -> None:
+        failed = result.get("failed", [])
+        if not result.get("ok"):
+            self.statusBar().showMessage("导出失败")
+            QMessageBox.information(
+                self, "导出失败",
+                result.get("fatal") or "\n".join(failed) or "导出失败",
+            )
+            return
+        info = result["ok"][0]
+        self.statusBar().showMessage(f"已导出到 {info['folder']}")
+        QMessageBox.information(
+            self, "导出成功",
+            f"文件夹：\n{info['folder']}\n\n{info['note']}"
+            f"icon.ico：{os.path.getsize(info['ico_path']) / 1024:.1f} KB\n"
+            f"PNG 数量：{info['png_count']}",
+        )
+
+    # ---------- 热插拔 ----------
+
+    def _on_hotplug_refresh(self) -> None:
+        if self._io_busy:
+            self._pending_hotplug_refresh = True
+            return
+        self._pending_hotplug_refresh = False
+        self._refresh_drives()
+
+    def nativeEvent(self, eventType, message):
+        try:
+            pointer = int(message)
+            if not pointer:
+                return False, 0
+            msg = wintypes.MSG.from_address(pointer)
+            if (msg.message == 0x0219
+                    and msg.wParam in (0x8000, 0x8004, 0x0007)):
+                self._hotplug_timer.start(350)
+        except Exception:
+            pass
+        return False, 0
+
     def _apply_icon(self) -> None:
+        if self._io_busy:
+            return
         self._sync_session_selection()
         targets: List[DriveEntry] = list(self._session.selected_drives())
         if self._current is not None and not any(
@@ -1311,7 +1593,6 @@ class MainWindow(QMainWindow):
         elif not targets and self._current is not None:
             targets = [self._current]
 
-        # 先把当前编辑态落到 SessionStore，再用目标盘草稿判断是否有图。
         self._save_crop_state()
         if not targets:
             self._warn("未选择磁盘", "请先在左侧选择一个或多个目标磁盘。")
@@ -1328,17 +1609,17 @@ class MainWindow(QMainWindow):
             current_identity is not None
             and self._session.get_draft(current_identity) is not None
         )
-        stroke_px, stroke_color = self._stroke_params()
-        shape = self.cropper.shape()
-        radius = self.slider_radius.value() / 100.0
-        shadow = self._shadow_params()
-        self._session.style = RenderStyle(
-            shape=shape, radius_percent=radius, stroke_px=stroke_px,
-            stroke_color=stroke_color, shadow=shadow,
+        style = RenderStyle(
+            shape=self.cropper.shape(),
+            radius_percent=self.slider_radius.value() / 100.0,
+            stroke_px=self._stroke_params()[0],
+            stroke_color=self._stroke_params()[1],
+            shadow=self._shadow_params(),
         )
+        self._session.style = style
         self._session.write_registry = self.chk_registry.isChecked()
 
-        ok: List[Tuple[DriveEntry, dict]] = []
+        jobs = []
         failed: List[str] = []
         for d in targets:
             if not os.path.exists(d.root):
@@ -1360,72 +1641,41 @@ class MainWindow(QMainWindow):
             if draft is None:
                 failed.append(f"{d.letter}: 没有挂载图片")
                 continue
-            try:
-                pil = self._render_state_base(draft.to_state())
-                if pil is None:
-                    failed.append(f"{d.letter}: 裁剪区域无效")
-                    continue
-                info = self._write_icon_to(
-                    d, pil, shape, radius, stroke_px, stroke_color, shadow,
-                    refresh=False,
-                )
-                ok.append((d, info))
-                self._session.pop_draft(d.identity)
-            except Exception as exc:
-                failed.append(f"{d.letter}: {exc}")
+            jobs.append({
+                "entry": d,
+                "source_pil": draft.ensure_pil().copy(),
+                "crop": NormalizedCrop(
+                    draft.norm_crop.x, draft.norm_crop.y,
+                    draft.norm_crop.w, draft.norm_crop.h,
+                    draft.norm_crop.zoom, draft.norm_crop.lock_aspect,
+                ).clamp(),
+                "style": style,
+                "write_registry": self._session.write_registry,
+            })
 
-        # 所有盘写完后统一通知 Shell / 重建一次图标缓存。
-        # save_current=False：此时成功盘的状态已主动 pop，不能让 refresh 的信号回存草稿。
-        for d, _info in ok:
-            win32.refresh_shell(d.letter, rebuild_cache=False)
-        if ok:
-            win32.run_ie4uinit()
-
-        self._refresh_drives(save_current=False)
-        current_ok = current_identity is not None and any(
-            d.identity == current_identity for d, _info in ok
-        )
-        if self._current is not None and (current_ok or not current_had_state):
-            # 写入成功，或当前盘本来没有草稿：回到该盘图标预览。
-            self._show_drive_preview(self._current)
-        # 当前盘写入失败且原本有草稿：保留 cropper 和 _crop_states，继续编辑。
-
-        if len(targets) == 1 and len(ok) == 1:
-            d, info = ok[0]
-            shape_name = SHAPE_LABELS[shape]
-            if shape == SHAPE_ROUNDED:
-                shape_name += f" {self.slider_radius.value()}%"
-            detail = (
-                f"目标盘符：{d.letter}:\n"
-                f"裁剪形状：{shape_name}\n\n"
-                f"图标文件：\n{info['ico_path']}\n\n"
-                f"配置文件：\n{info['inf_path']}\n"
-            )
-            if info["reg_msg"]:
-                detail += f"\n注册表：{info['reg_msg']}\n"
-            if info["backup_note"]:
-                detail += info["backup_note"]
-            detail += "\n若仍显示旧图标，按 F5 或重新打开资源管理器。"
-            self.statusBar().showMessage(f"{d.letter}: 图标已应用")
-            QMessageBox.information(self, "应用成功", detail)
-        else:
-            msg = "已写入：" + ("、".join(f"{d.letter}:" for d, _ in ok) if ok else "无")
-            if failed:
-                msg += "\n\n失败：\n" + "\n".join(failed)
-            self.statusBar().showMessage(
-                f"应用完成：成功 {len(ok)} 个，失败 {len(failed)} 个"
-            )
-            QMessageBox.information(self, "应用完成", msg)
+        context = {
+            "targets": targets,
+            "failed": failed,
+            "current_identity": current_identity,
+            "current_had_state": current_had_state,
+            "style": style,
+        }
+        if not jobs:
+            self._finish_apply({"ok": [], "failed": []}, context)
+            return
+        self._start_io_worker("apply", jobs, context)
 
 
     def _export_ico(self) -> None:
-        """导出图片文件夹：icon.ico + 16~256 的 PNG 套装。"""
+        """导出图片文件夹：icon.ico + 16~256 的 PNG 套装（后台写盘）。"""
+        if self._io_busy:
+            return
         has_image = self.cropper.has_image()
         if not has_image and self._current is None:
             self._warn("未选择磁盘", "先在左侧选一个磁盘，或导入图片后再导出。")
             return
+        src = None
         if not has_image:
-            src = None
             for name in (ICON_FILENAME, LEGACY_ICON_FILENAME):
                 candidate = os.path.join(self._current.root, name)
                 if self._valid_ico(candidate):
@@ -1438,8 +1688,6 @@ class MainWindow(QMainWindow):
                     "先「选择图片」生成一个，再导出。",
                 )
                 return
-        else:
-            src = None
 
         base_name = "driveicon"
         if self._current is not None:
@@ -1453,48 +1701,30 @@ class MainWindow(QMainWindow):
         if not parent:
             return
 
-        folder = os.path.join(parent, base_name)
-        ico_path = os.path.join(folder, "icon.ico")
-        try:
-            os.makedirs(folder, exist_ok=True)
-            if has_image:
-                state = self.cropper.get_state()
-                pil = None if state is None else render_cropped_pil(
-                    state["source_pil"], state["norm_crop"], 512
-                )
-                if pil is None:
-                    raise ValueError("裁剪区域无效")
-                stroke_px, stroke_color = self._stroke_params()
-                clear_file_attributes(ico_path)
-                save_multi_size_ico(
-                    pil, ico_path, self.cropper.shape(),
-                    self.slider_radius.value() / 100.0,
-                    stroke_px, stroke_color, self._shadow_params(),
-                )
-                self._export_png_set(folder)
-                note = "包含 icon.ico + 7 个尺寸 PNG\n"
-            else:
-                if os.path.exists(ico_path):
-                    clear_file_attributes(ico_path)
-                shutil.copy2(src, ico_path)
-                clear_file_attributes(ico_path)
-                self._export_png_set_from_ico(src, folder)
-                note = "内容为该磁盘当前图标，另含 7 个尺寸 PNG\n"
-
-            png_count = len(glob.glob(os.path.join(folder, "icon_*.png")))
-            self.statusBar().showMessage(f"已导出到 {folder}")
-            QMessageBox.information(
-                self, "导出成功",
-                f"文件夹：\n{folder}\n\n{note}"
-                f"icon.ico：{os.path.getsize(ico_path) / 1024:.1f} KB\n"
-                f"PNG 数量：{png_count}",
-            )
-        except PermissionError as exc:
-            self._warn("写入被拒绝", f"没有权限写入该位置，请换个目录。\n\n{exc}")
-        except OSError as exc:
-            self._warn("导出失败", f"文件写入出错：\n{exc}")
-        except Exception as exc:
-            self._warn("导出失败", f"{exc}")
+        job = {"parent": parent, "base_name": base_name}
+        if has_image:
+            state = self.cropper.get_state()
+            if state is None:
+                self._warn("导出失败", "当前没有可导出的图片。")
+                return
+            job.update({
+                "source_pil": state["source_pil"].copy(),
+                "crop": NormalizedCrop(
+                    state["norm_crop"].x, state["norm_crop"].y,
+                    state["norm_crop"].w, state["norm_crop"].h,
+                    state["norm_crop"].zoom, state["norm_crop"].lock_aspect,
+                ).clamp(),
+                "style": RenderStyle(
+                    shape=self.cropper.shape(),
+                    radius_percent=self.slider_radius.value() / 100.0,
+                    stroke_px=self._stroke_params()[0],
+                    stroke_color=self._stroke_params()[1],
+                    shadow=self._shadow_params(),
+                ),
+            })
+        else:
+            job["source_ico"] = src
+        self._start_io_worker("export", [job], {})
 
     @staticmethod
     def _valid_ico(path: str) -> bool:
@@ -1559,6 +1789,8 @@ class MainWindow(QMainWindow):
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, f"{ico_path},0")
 
     def _restore_icon(self) -> None:
+        if self._io_busy:
+            return
         if self._current is None:
             self._warn("未选择磁盘", "请先选择一个磁盘。")
             return
@@ -1597,88 +1829,7 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        removed = []
-        restored_note = ""
-        reg_denied = False
-        try:
-            ico_path = os.path.join(root, ICON_FILENAME)
-            inf_path = os.path.join(root, AUTORUN_FILENAME)
-            backups = sorted(
-                glob.glob(os.path.join(root, "autorun_backup_*.inf")),
-                key=lambda p: os.path.getmtime(p), reverse=True,
-            )
-
-            # autorun.inf 只在确认是本程序生成时才替换/删除
-            if os.path.exists(inf_path):
-                content = _read_autorun_text(d.letter, root)
-                if AUTORUN_MARKER in content:
-                    clear_file_attributes(inf_path)
-                    os.remove(inf_path)
-                    removed.append(AUTORUN_FILENAME)
-                    if backups:
-                        try:
-                            clear_file_attributes(backups[0])
-                            shutil.copy2(backups[0], inf_path)
-                            set_hidden_system(inf_path)
-                            restored_note = f"\n已还原第三方 autorun.inf：{os.path.basename(backups[0])}"
-                        except OSError:
-                            restored_note = "\n第三方 autorun.inf 还原失败，备份仍保留。"
-                else:
-                    removed.append("（autorun.inf 非本工具生成，已保留）")
-
-            if os.path.exists(ico_path):
-                clear_file_attributes(ico_path)
-                os.remove(ico_path)
-                removed.append(ICON_FILENAME)
-
-            for name in (LEGACY_ICON_FILENAME, BACKUP_ICON_FILENAME):
-                p = os.path.join(root, name)
-                if os.path.exists(p):
-                    clear_file_attributes(p)
-                    try:
-                        os.remove(p)
-                        removed.append(name)
-                    except OSError:
-                        pass
-
-            # 还原成功后清掉所有第三方 autorun 备份；没有还原则保留备份文件
-            if backups and restored_note and "还原失败" not in restored_note:
-                for p in backups:
-                    clear_file_attributes(p)
-                    try:
-                        os.remove(p)
-                    except OSError:
-                        pass
-
-            try:
-                self._delete_registry(d.letter)
-                removed.append("注册表项")
-            except PermissionError:
-                reg_denied = True
-            except FileNotFoundError:
-                pass
-
-            win32.refresh_shell(d.letter)
-            self._session.pop_draft(d.identity)
-            self._refresh_drives(save_current=False)
-            self._show_drive_preview(d)
-            self.statusBar().showMessage(f"{d.letter}: 已恢复默认图标")
-
-            msg = (
-                "已清理：\n\n" + "\n".join(f"· {x}" for x in removed)
-                if removed
-                else "没有需要清理的内容。"
-            )
-            if restored_note:
-                msg += restored_note
-            if reg_denied:
-                msg += (
-                    "\n\n注意：注册表项未能删除，需要管理员权限。\n"
-                    "请点右侧「以管理员身份重启」后重试。"
-                )
-            QMessageBox.information(self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:")
-        except Exception as exc:
-            self._warn("恢复失败", f"{exc}")
+        self._start_io_worker("restore", [d], {"entry": d})
 
     def _delete_registry(self, letter: str) -> None:
         import winreg

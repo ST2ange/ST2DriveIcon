@@ -39,6 +39,16 @@ def pil_to_qpixmap(img: Image.Image) -> QPixmap:
     return QPixmap.fromImage(qimg.copy())
 
 
+def pil_to_qimage(img: Image.Image) -> QImage:
+    """线程安全地转 QImage；不要在 worker 线程里构造 QPixmap。"""
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    data = img.tobytes("raw", "RGBA")
+    qimg = QImage(data, img.width, img.height, img.width * 4,
+                  QImage.Format.Format_RGBA8888)
+    return qimg.copy()
+
+
 def compose_frame(base: Image.Image, frame_w: int, frame_h: int, scale_ref: int,
                   shape: str, radius_percent: float, stroke_px: int,
                   stroke_color, shadow, dynamic_shadow: bool = True) -> Image.Image:

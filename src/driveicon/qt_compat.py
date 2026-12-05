@@ -6,8 +6,9 @@ import sys
 try:  # 首选 PySide6
     import PySide6  # noqa: F401
     from PySide6.QtCore import (
-        QFileInfo, QPointF, QRect,
-        QLibraryInfo, QRectF, QSettings, QSize, Qt, QTimer, QTranslator, QUrl,
+        QFileInfo, QObject, QPointF, QRect, QRunnable,
+        QLibraryInfo, QRectF, QSettings, QSize, Qt, QThread, QThreadPool,
+        QTimer, QTranslator, QUrl,
         Signal as _Signal,
     )
     from PySide6.QtGui import (
@@ -29,8 +30,9 @@ try:  # 首选 PySide6
 except ImportError:  # 回退 PyQt6
     import PyQt6  # noqa: F401
     from PyQt6.QtCore import (
-        QFileInfo, QPointF, QRect,
-        QLibraryInfo, QRectF, QSettings, QSize, Qt, QTimer, QTranslator, QUrl,
+        QFileInfo, QObject, QPointF, QRect, QRunnable,
+        QLibraryInfo, QRectF, QSettings, QSize, Qt, QThread, QThreadPool,
+        QTimer, QTranslator, QUrl,
         pyqtSignal,
     )
     from PyQt6.QtGui import (

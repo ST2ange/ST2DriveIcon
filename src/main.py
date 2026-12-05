@@ -14,6 +14,7 @@ from driveicon.win32_api import *
 from driveicon.imaging import *
 from driveicon.session import *
 from driveicon.policy import *
+from driveicon.writer import *
 from driveicon.ui.theme import *
 from driveicon.ui.widgets import *
 from driveicon.ui.color_picker import *

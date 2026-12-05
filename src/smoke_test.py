@@ -217,6 +217,7 @@ def main():
         win.slider_radius.setValue(25)
         win.cropper.set_shape(M.SHAPE_ROUNDED, 0.25)
         win._export_ico()
+        win.wait_for_tasks()
         exists = os.path.exists(out_ico)
         check("ico 已生成", exists, f"-> {os.path.getsize(out_ico) if exists else 0} 字节")
         check("PNG 套装同目录", len(glob.glob(os.path.join(out_dir, "icon_*.png"))) == 7)
@@ -244,6 +245,7 @@ def main():
     M.QMessageBox.warning = staticmethod(lambda *a, **k: 0)
     try:
         win._apply_icon()
+        win.wait_for_tasks()
     finally:
         M.QMessageBox.information = orig_info
         M.QMessageBox.warning = orig_warn
@@ -321,6 +323,7 @@ def main():
     M.QMessageBox.information = staticmethod(lambda *a, **k: 0)
     try:
         win._apply_icon()
+        win.wait_for_tasks()
     finally:
         M.QMessageBox.information = orig_info
     app.processEvents()
@@ -734,6 +737,7 @@ def main():
         win._load_image(img_path)
         app.processEvents()
         win._export_ico()
+        win.wait_for_tasks()
     finally:
         M.QFileDialog.getExistingDirectory = orig_dir
         M.QMessageBox.information = orig_info
@@ -755,6 +759,7 @@ def main():
     M.QMessageBox.warning = staticmethod(lambda *a, **k: 0)
     try:
         win._apply_icon()
+        win.wait_for_tasks()
     finally:
         M.QMessageBox.information = orig_info
         M.QMessageBox.warning = orig_warn
@@ -779,6 +784,7 @@ def main():
     M.QMessageBox.warning = staticmethod(lambda *a, **k: 0)
     try:
         win._apply_icon()
+        win.wait_for_tasks()
     finally:
         M.QMessageBox.information = orig_info
         M.QMessageBox.warning = orig_warn
