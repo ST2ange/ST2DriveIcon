@@ -20,6 +20,7 @@ class DriveDraft:
     zoom: float = 1.0
     source_pil: Optional[Image.Image] = None
     crop: Optional[QRectF] = None
+    pan: tuple = (0.0, 0.0)
 
     def ensure_pil(self) -> Image.Image:
         if self.source_pil is None:
@@ -32,6 +33,11 @@ class DriveDraft:
         if not isinstance(norm, NormalizedCrop):
             norm = NormalizedCrop(0.0, 0.0, 1.0, 1.0)
         crop = state.get("crop")
+        pan = state.get("pan") or (0.0, 0.0)
+        try:
+            pan = (float(pan[0]), float(pan[1]))
+        except Exception:
+            pan = (0.0, 0.0)
         return cls(
             image=state["image"],
             norm_crop=NormalizedCrop(
@@ -40,6 +46,7 @@ class DriveDraft:
             zoom=float(state.get("zoom", 1.0)),
             source_pil=state.get("source_pil"),
             crop=QRectF(crop) if isinstance(crop, QRectF) else None,
+            pan=pan,
         )
 
     def to_state(self) -> dict:
@@ -54,6 +61,7 @@ class DriveDraft:
             "norm_crop": norm,
             "crop": QRectF(self.crop) if isinstance(self.crop, QRectF) else QRectF(),
             "zoom": self.zoom,
+            "pan": tuple(self.pan),
         }
 
 

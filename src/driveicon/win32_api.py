@@ -16,6 +16,13 @@ from .models import DriveEntry
 
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+
+WM_DROPFILES = 0x0233
+WM_COPYDATA = 0x004A
+WM_COPYGLOBALDATA = 0x0049
+MSGFLT_ALLOW = 1
 
 # 显式声明 Win32 签名，避免 64 位下默认 c_int 的截断/可变参数误判。
 kernel32.GetLogicalDriveStringsW.argtypes = [wintypes.DWORD, wintypes.LPWSTR]
@@ -52,6 +59,26 @@ shell32.SHChangeNotify.argtypes = [
 ]
 shell32.SHChangeNotify.restype = None
 
+# UIPI（管理员模式）文件拖放：撤销 Qt 的 OLE DropTarget，改用 WM_DROPFILES。
+ole32.RevokeDragDrop.argtypes = [wintypes.HWND]
+ole32.RevokeDragDrop.restype = ctypes.c_long
+shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+shell32.DragAcceptFiles.restype = None
+shell32.DragQueryFileW.argtypes = [
+    wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT,
+]
+shell32.DragQueryFileW.restype = wintypes.UINT
+shell32.DragQueryPoint.argtypes = [
+    wintypes.HANDLE, ctypes.POINTER(wintypes.POINT),
+]
+shell32.DragQueryPoint.restype = wintypes.BOOL
+shell32.DragFinish.argtypes = [wintypes.HANDLE]
+shell32.DragFinish.restype = None
+user32.ChangeWindowMessageFilterEx.argtypes = [
+    wintypes.HWND, wintypes.UINT, wintypes.DWORD, ctypes.c_void_p,
+]
+user32.ChangeWindowMessageFilterEx.restype = wintypes.BOOL
+
 
 def is_admin() -> bool:
     """当前进程是否具备管理员权限。"""
@@ -59,6 +86,64 @@ def is_admin() -> bool:
         return bool(shell32.IsUserAnAdmin())
     except Exception:
         return False
+
+
+def enable_uipi_file_drop(hwnd: int) -> bool:
+    """管理员模式下启用 WM_DROPFILES，绕过 UIPI 对 Qt OLE DropTarget 的拦截。"""
+    if not hwnd:
+        return False
+    ok = True
+    try:
+        ole32.RevokeDragDrop(wintypes.HWND(hwnd))
+    except Exception:
+        # 没有 OLE DropTarget 时会返回错误；不应阻止 WM_DROPFILES 兜底。
+        pass
+    try:
+        shell32.DragAcceptFiles(wintypes.HWND(hwnd), True)
+    except Exception:
+        ok = False
+    for message in (WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA):
+        try:
+            user32.ChangeWindowMessageFilterEx(
+                wintypes.HWND(hwnd), message, MSGFLT_ALLOW, None
+            )
+        except Exception:
+            ok = False
+    return ok
+
+
+def drag_query_file(hdrop: int, index: int = 0) -> str:
+    """读取 WM_DROPFILES 中第 index 个文件路径。"""
+    try:
+        length = int(shell32.DragQueryFileW(wintypes.HANDLE(hdrop), index, None, 0))
+        if length <= 0:
+            return ""
+        buffer = ctypes.create_unicode_buffer(length + 1)
+        shell32.DragQueryFileW(
+            wintypes.HANDLE(hdrop), index, buffer, length + 1
+        )
+        return buffer.value
+    except Exception:
+        return ""
+
+
+def drag_query_point(hdrop: int) -> Tuple[int, int]:
+    """读取 WM_DROPFILES 的客户区释放点。"""
+    try:
+        point = wintypes.POINT()
+        if shell32.DragQueryPoint(wintypes.HANDLE(hdrop), ctypes.byref(point)):
+            return int(point.x), int(point.y)
+    except Exception:
+        pass
+    return 0, 0
+
+
+def drag_finish(hdrop: int) -> None:
+    """释放 WM_DROPFILES 句柄，必须在处理结束时调用。"""
+    try:
+        shell32.DragFinish(wintypes.HANDLE(hdrop))
+    except Exception:
+        pass
 
 
 def relaunch_as_admin() -> bool:

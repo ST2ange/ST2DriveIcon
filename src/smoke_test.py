@@ -86,6 +86,9 @@ def main():
     check("默认弧度 22%", win.slider_radius.value() == 22)
 
     tmp = tempfile.mkdtemp(prefix="dis_v2_")
+    # 导出改用 ExportDialog：无头测试默认接受，目录固定到临时目录。
+    win._last_export_dir = tmp
+    M.ExportDialog.exec = lambda self: M.QDialog.DialogCode.Accepted
     win._load_image(build_opaque_image(os.path.join(tmp, "src.png")))
     app.processEvents()
     win.cropper.resize(600, 600)
@@ -491,11 +494,20 @@ def main():
 
     print("\n[32] 品牌信息")
     check("应用名含 ST2", "ST2" in M.APP_NAME, f"-> {M.APP_NAME}")
-    check("作者徽章含大肥鱼", "大肥鱼" in win.lbl_badge.text())
-    check("大肥鱼为蓝色", "#4c8dff" in win.lbl_badge.text().lower())
+    check("顶部不再显示作者徽章", not hasattr(win, "lbl_badge"))
+    check("窗口标题含作者", "ST2ange" in win.windowTitle(), f"-> {win.windowTitle()}")
+    footer_author = next(
+        (w for w in win.findChildren(M.QLabel) if w.objectName() == "FooterAuthor"),
+        None,
+    )
+    check("页脚作者保留",
+          footer_author is not None and "ST2ange" in footer_author.text()
+          and "大肥鱼" in footer_author.text(),
+          f"-> {footer_author.text() if footer_author else None}")
     check("提示栏含 Alt", "Alt" in win.lbl_hint.text())
     check("提示栏含 Esc", "Esc" in win.lbl_hint.text())
-    check("提示栏已去掉滚轮条目", "滚轮" not in win.lbl_hint.text())
+    check("提示栏含 Alt+滚轮与右键平移",
+          "Alt+滚轮" in win.lbl_hint.text() and "右键拖" in win.lbl_hint.text())
 
     print("\n[33] 鼠标交互实测（走真实事件路径）")
     from PySide6.QtGui import QMouseEvent

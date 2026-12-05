@@ -131,8 +131,8 @@ class ScreenColorPicker(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
         )
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.CrossCursor)
@@ -161,6 +161,27 @@ class ScreenColorPicker(QWidget):
         self.setFocus()
         self.raise_()
         self.activateWindow()
+        # 全屏不透明覆盖层 + 鼠标/键盘捕获，避免快速甩动时事件穿透到桌面。
+        try:
+            self.grabMouse()
+        except Exception:
+            pass
+        try:
+            self.grabKeyboard()
+        except Exception:
+            pass
+
+    def _release_grabs(self) -> None:
+        try:
+            if QWidget.mouseGrabber() is self:
+                self.releaseMouse()
+        except Exception:
+            pass
+        try:
+            if QWidget.keyboardGrabber() is self:
+                self.releaseKeyboard()
+        except Exception:
+            pass
 
     def mouseMoveEvent(self, event):
         pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
@@ -201,6 +222,7 @@ class ScreenColorPicker(QWidget):
         self.close()
 
     def closeEvent(self, event):
+        self._release_grabs()
         if not self._done:
             self._done = True
             self.cancelled.emit()
@@ -209,6 +231,10 @@ class ScreenColorPicker(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self._pixmap.isNull():
+            painter.drawPixmap(self.rect(), self._pixmap)
+        else:
+            painter.fillRect(self.rect(), QColor(0, 0, 0))
         x, y = self._pos.x(), self._pos.y()
         painter.setPen(QPen(QColor(255, 255, 255, 220), 1))
         painter.drawLine(0, y, self.width(), y)

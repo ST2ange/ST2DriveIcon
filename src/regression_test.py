@@ -90,6 +90,8 @@ def main():
     app.processEvents()
     win.resize(1280, 800)
     app.processEvents()
+    win._last_export_dir = tmp
+    M.ExportDialog.exec = lambda self: M.QDialog.DialogCode.Accepted
 
     try:
         # ---------- 导出按钮点击 ----------
@@ -1617,6 +1619,349 @@ def main():
               f"-> {efi_policy.level} {efi_policy.reasons}")
         check("大容量 EFI\\BOOT 要求确认",
               efi_policy.require_confirm and efi_policy.allow_write)
+
+        # ---------- 第 7 步：顶部精简与卡片 ----------
+        check("顶部已移除作者徽章", not hasattr(win, "lbl_badge"))
+        check("顶部标题使用卡片容器",
+              hasattr(win, "header_card") and win.header_card.objectName() == "Card")
+        footer_author = next(
+            (w for w in win.findChildren(M.QLabel)
+             if w.objectName() == "FooterAuthor"), None
+        )
+        check("页脚作者品牌保留",
+              footer_author is not None and "ST2ange" in footer_author.text()
+              and "大肥鱼" in footer_author.text())
+        check("窗口标题保留品牌", "ST2ange" in win.windowTitle(), win.windowTitle())
+
+        # ---------- 第 7 步：原图直接裁剪（非 512 二次缩放） ----------
+        big_src = Image.new("RGBA", (1200, 800), (80, 140, 220, 255))
+        full_crop = M.NormalizedCrop(0.0, 0.0, 1.0, 1.0, 1.0, True)
+        hi_base = M.render_cropped_pil(big_src, full_crop, None)
+        check("out_size=None 直接取原图裁剪尺寸",
+              hi_base is not None and hi_base.size == (800, 800),
+              f"-> {hi_base.size if hi_base else None}")
+        hi_dir = os.path.join(tmp, "hi_res_export") + os.sep
+        os.makedirs(hi_dir, exist_ok=True)
+        hi_ico = os.path.join(hi_dir, "icon.ico")
+        M.save_multi_size_ico(hi_base, hi_ico, M.SHAPE_SQUARE, 0.0)
+        with Image.open(hi_ico) as hi_check:
+            check("高清基图仍生成 7 层 ICO",
+                  sorted(hi_check.ico.sizes()) == sorted(M.ICO_SIZES))
+        hi_writer = M.IconWriter()
+        hi_info = hi_writer.export_folder(
+            tmp, "hi_res_writer", source_pil=big_src, crop=full_crop,
+            style=M.RenderStyle(),
+        )
+        check("导出管线直接使用原图裁剪",
+              os.path.exists(hi_info["ico_path"])
+              and len(glob.glob(os.path.join(hi_info["folder"], "icon_*.png"))) == 7)
+
+        # ---------- 第 7 步：风格预设持久化 / 应用 / 删除 ----------
+        preset_path = os.path.join(tmp, "presets.json")
+        old_preset_env = os.environ.get("DRIVEICON_PRESET_PATH")
+        os.environ["DRIVEICON_PRESET_PATH"] = preset_path
+        preset_win = M.MainWindow()
+        preset_win.show()
+        app.processEvents()
+        orig_input = M.QInputDialog.getText
+        try:
+            preset_win.cropper.set_shape(M.SHAPE_ROUNDED, 0.33)
+            preset_win.slider_radius.setValue(33)
+            preset_win.chk_lock.setChecked(False)
+            preset_win.chk_stroke.setChecked(True)
+            preset_win.slider_stroke.setValue(11)
+            preset_win._stroke_color = QColor(12, 34, 56, 200)
+            preset_win.chk_shadow.setChecked(True)
+            preset_win.slid_shadow_angle.setValue(90)
+            preset_win.slid_shadow_dist.setValue(14)
+            preset_win.slid_shadow_opacity.setValue(66)
+            preset_win.slid_shadow_blur.setValue(9)
+            preset_win.chk_registry.setChecked(False)
+            app.processEvents()
+            M.QInputDialog.getText = staticmethod(
+                lambda *a, **k: ("我的风格", True)
+            )
+            preset_win._save_preset()
+            check("预设写入本地 JSON", os.path.exists(preset_path))
+            check("预设下拉框出现自定义项",
+                  preset_win.cmb_preset.findText("我的风格") >= 0,
+                  f"-> {preset_win._preset_store.names()}")
+
+            preset_win2 = M.MainWindow()
+            preset_win2.show()
+            app.processEvents()
+            check("重启 MainWindow 读取预设",
+                  preset_win2.cmb_preset.findText("我的风格") >= 0)
+            preset_win2.cmb_preset.setCurrentIndex(
+                preset_win2.cmb_preset.findText("我的风格")
+            )
+            app.processEvents()
+            check("应用预设恢复形状/圆角",
+                  preset_win2.cropper.shape() == M.SHAPE_ROUNDED
+                  and preset_win2.slider_radius.value() == 33)
+            check("应用预设恢复锁定/描边/阴影/注册表",
+                  not preset_win2.chk_lock.isChecked()
+                  and preset_win2.chk_stroke.isChecked()
+                  and preset_win2.slider_stroke.value() == 11
+                  and preset_win2.chk_shadow.isChecked()
+                  and preset_win2.slid_shadow_dist.value() == 14
+                  and not preset_win2.chk_registry.isChecked())
+            check("应用预设恢复描边颜色",
+                  preset_win2._stroke_color.getRgb() == (12, 34, 56, 200),
+                  f"-> {preset_win2._stroke_color.getRgb()}")
+            questions["answer"] = QMessageBox.StandardButton.Yes
+            preset_win2.cmb_preset.setCurrentIndex(
+                preset_win2.cmb_preset.findText("我的风格")
+            )
+            preset_win2._delete_preset()
+            check("自定义预设可删除",
+                  preset_win2.cmb_preset.findText("我的风格") < 0)
+            preset_win2.cmb_preset.setCurrentIndex(0)
+            preset_win2._delete_preset()
+            check("内置默认预设不可删除",
+                  preset_win2.cmb_preset.findText(M.DEFAULT_PRESET_NAME) >= 0)
+            preset_win2.close()
+        finally:
+            M.QInputDialog.getText = orig_input
+            preset_win.close()
+            if old_preset_env is None:
+                os.environ.pop("DRIVEICON_PRESET_PATH", None)
+            else:
+                os.environ["DRIVEICON_PRESET_PATH"] = old_preset_env
+
+        # ---------- 第 7 步：吸管不透明背景 + 非十字线采样 ----------
+        orig_screen_at2 = M.QGuiApplication.screenAt
+        orig_primary2 = M.QGuiApplication.primaryScreen
+        pick_img = QImage(80, 80, QImage.Format.Format_RGBA8888)
+        pick_img.fill(QColor(12, 200, 90, 255))
+        M.QGuiApplication.screenAt = staticmethod(lambda _p: None)
+        M.QGuiApplication.primaryScreen = staticmethod(
+            lambda: _FakeScreen(M.QPixmap.fromImage(pick_img), QRect(0, 0, 80, 80))
+        )
+        try:
+            picker = M.ScreenColorPicker()
+            check("吸管关闭全透明背景",
+                  not picker.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground))
+            picker.show()
+            app.processEvents()
+            preview = []
+            picker.colorPreviewChanged.connect(lambda c: preview.append(QColor(c)))
+            picker._sample(QPoint(33, 17))
+            check("吸管非十字线区域也能采样预览",
+                  bool(preview) and preview[-1].green() > 180,
+                  f"-> {preview[-1].getRgb() if preview else None}")
+            picker.close()
+        finally:
+            M.QGuiApplication.screenAt = orig_screen_at2
+            M.QGuiApplication.primaryScreen = orig_primary2
+
+        # ---------- 第 7 步：占用标签 / 多选汇总 / 禁用改名 ----------
+        u1 = M.DriveEntry("K7", os.path.join(tmp, "u1") + os.sep,
+                           M.DRIVE_REMOVABLE, "汇总A", "NTFS",
+                           40 * 1024 ** 3, 100 * 1024 ** 3)
+        u2 = M.DriveEntry("L7", os.path.join(tmp, "u2") + os.sep,
+                           M.DRIVE_REMOVABLE, "汇总B", "NTFS",
+                           20 * 1024 ** 3, 50 * 1024 ** 3)
+        os.makedirs(u1.root, exist_ok=True)
+        os.makedirs(u2.root, exist_ok=True)
+        W.scan_drives = lambda: [u1, u2]
+        win._drives = [u1, u2]
+        win.drive_list.clear()
+        win.drive_list.addItem("K7: 汇总A")
+        win.drive_list.addItem("L7: 汇总B")
+        win.drive_list.setCurrentRow(0)
+        win.drive_list.item(0).setSelected(True)
+        win.drive_list.item(1).setSelected(True)
+        app.processEvents()
+        total_sum = u1.total + u2.total
+        used_sum = (u1.total - u1.free) + (u2.total - u2.free)
+        check("占用说明标签存在", win.lbl_usage.text().startswith("空间占用"))
+        check("多选占用标签显示容量总和",
+              "多选 2 盘" in win.lbl_usage.text()
+              and M.human_size(total_sum) in win.lbl_usage.text(),
+              f"-> {win.lbl_usage.text()}")
+        check("多选占用条按总和计算",
+              win.usage_bar.value() == int(used_sum / total_sum * 1000),
+              f"-> {win.usage_bar.value()}")
+        check("多选详情含磁盘汇总", "已选中" in win.lbl_drive_info.text()
+              and "K7:" in win.lbl_drive_info.text())
+        check("多选时禁用改名",
+              not win.edit_label.isEnabled() and not win.btn_rename.isEnabled()
+              and "多选" in win.edit_label.placeholderText())
+        win.drive_list.clearSelection()
+        win.drive_list.setCurrentRow(0)
+        win.drive_list.item(0).setSelected(True)
+        app.processEvents()
+        check("切回单选恢复改名",
+              win.edit_label.isEnabled() and win.btn_rename.isEnabled()
+              and win.edit_label.text() == "汇总A")
+
+        # ---------- 第 7 步：导出对话框自定义名称 + 校验 ----------
+        check("导出文件夹名校验拒绝非法字符",
+              M.validate_folder_name("bad/name") is not None
+              and M.validate_folder_name("") is not None
+              and M.validate_folder_name("ok_name") is None)
+        win._current = u1
+        win._load_image(img_path)
+        win._save_crop_state()
+        win._last_export_dir = tmp
+        auto_export = M.ExportDialog.exec
+
+        def custom_export_exec(dlg):
+            dlg.edit_dir.setText(tmp)
+            dlg.edit_name.setText("我的图标导出")
+            return M.QDialog.DialogCode.Accepted
+
+        M.ExportDialog.exec = custom_export_exec
+        try:
+            win._export_ico()
+            win.wait_for_tasks()
+        finally:
+            M.ExportDialog.exec = auto_export
+        custom_ico = os.path.join(tmp, "我的图标导出", "icon.ico")
+        check("导出对话框支持自定义文件夹名",
+              os.path.exists(custom_ico), custom_ico)
+        check("自定义导出仍含 7 张 PNG",
+              len(glob.glob(os.path.join(tmp, "我的图标导出", "icon_*.png"))) == 7)
+
+        # ---------- 第 7 步：Alt+滚轮准心缩放 / 右键平移 ----------
+        win._current = u1
+        win._load_image(img_path)
+        win.cropper._zoom = 1.0
+        win.cropper._pan = QPointF(0.0, 0.0)
+        win.cropper._reset_crop()
+        win.cropper._clamp_crop()
+        norm_before_alt = win.cropper._norm_crop
+        alt_vals = (norm_before_alt.x, norm_before_alt.y,
+                    norm_before_alt.w, norm_before_alt.h)
+        old_rect = win.cropper._image_rect()
+        cursor_pos = QPointF(old_rect.left() + old_rect.width() * 0.32,
+                             old_rect.top() + old_rect.height() * 0.68)
+        u = (cursor_pos.x() - old_rect.x()) / old_rect.width()
+        v = (cursor_pos.y() - old_rect.y()) / old_rect.height()
+        alt_ev = QWheelEvent(
+            cursor_pos, cursor_pos, QPoint(0, 0), QPoint(0, 120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.AltModifier,
+            Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        win.cropper.wheelEvent(alt_ev)
+        new_rect = win.cropper._image_rect()
+        au2 = (cursor_pos.x() - new_rect.x()) / new_rect.width()
+        av2 = (cursor_pos.y() - new_rect.y()) / new_rect.height()
+        check("Alt+滚轮光标下原图点不漂移",
+              abs(au2 - u) < 1e-6 and abs(av2 - v) < 1e-6,
+              f"-> {(u, v)} / {(au2, av2)}")
+        alt_after = win.cropper._norm_crop
+        drift_alt = max(abs(a - b) for a, b in zip(
+            alt_vals, (alt_after.x, alt_after.y, alt_after.w, alt_after.h)
+        ))
+        check("Alt+滚轮不改变归一化裁剪", drift_alt < 1e-9)
+
+        win.cropper._pan = QPointF(0.0, 0.0)
+        win.cropper._project_norm_to_crop()
+        pan_norm = win.cropper._norm_crop
+        pan_vals = (pan_norm.x, pan_norm.y, pan_norm.w, pan_norm.h)
+        center = QPointF(win.cropper.width() / 2, win.cropper.height() / 2)
+        QApplication.sendEvent(
+            win.cropper,
+            QMouseEvent(QEvent.Type.MouseButtonPress, center, center,
+                        Qt.MouseButton.RightButton, Qt.MouseButton.RightButton,
+                        Qt.KeyboardModifier.NoModifier),
+        )
+        moved = QPointF(center.x() + 26, center.y() + 18)
+        QApplication.sendEvent(
+            win.cropper,
+            QMouseEvent(QEvent.Type.MouseMove, moved, moved,
+                        Qt.MouseButton.NoButton, Qt.MouseButton.RightButton,
+                        Qt.KeyboardModifier.NoModifier),
+        )
+        QApplication.sendEvent(
+            win.cropper,
+            QMouseEvent(QEvent.Type.MouseButtonRelease, moved, moved,
+                        Qt.MouseButton.RightButton, Qt.MouseButton.NoButton,
+                        Qt.KeyboardModifier.NoModifier),
+        )
+        app.processEvents()
+        check("右键拖拽产生画布平移",
+              abs(win.cropper._pan.x()) > 1 or abs(win.cropper._pan.y()) > 1,
+              f"-> {win.cropper._pan}")
+        pan_after = win.cropper._norm_crop
+        drift_pan = max(abs(a - b) for a, b in zip(
+            pan_vals, (pan_after.x, pan_after.y, pan_after.w, pan_after.h)
+        ))
+        check("平移画布不改变归一化裁剪", drift_pan < 1e-9)
+
+        # ---------- 第 7 步：UIPI 拖放封装与路由 ----------
+        check("UIPI 拖放封装存在",
+              hasattr(M, "enable_uipi_file_drop")
+              and hasattr(M, "drag_query_file")
+              and hasattr(M, "drag_query_point")
+              and hasattr(M, "drag_finish"))
+        check("UIPI 空句柄安全返回", M.enable_uipi_file_drop(0) is False)
+        uipi_finished = []
+        orig_dq_file = W.drag_query_file
+        orig_dq_point = W.drag_query_point
+        orig_df = W.drag_finish
+        W.scan_drives = lambda: [u1, u2]
+        win._drives = [u1, u2]
+        win.drive_list.clear()
+        win.drive_list.addItem("K7: 汇总A")
+        win.drive_list.addItem("L7: 汇总B")
+        win.drive_list.setCurrentRow(0)
+        app.processEvents()
+        try:
+            W.drag_query_file = lambda hdrop, index=0: img_path
+            row_center = win.drive_list.visualItemRect(
+                win.drive_list.item(1)
+            ).center()
+            global_point = win.drive_list.viewport().mapTo(win, row_center)
+            W.drag_query_point = lambda hdrop: (global_point.x(), global_point.y())
+            W.drag_finish = lambda hdrop: uipi_finished.append(hdrop)
+            win._handle_wm_dropfiles(77)
+            check("WM_DROPFILES 落到磁盘行选中该盘",
+                  win._current is not None and win._current.identity == u2.identity)
+            check("WM_DROPFILES 总是 DragFinish", uipi_finished == [77])
+
+            W.drag_query_point = lambda hdrop: (win.width() - 5, win.height() - 5)
+            win._handle_wm_dropfiles(78)
+            check("WM_DROPFILES 落到画布导入当前盘",
+                  win._current is not None and win._current.identity == u2.identity
+                  and win.cropper.has_image())
+            check("WM_DROPFILES 画布路径也 DragFinish", uipi_finished == [77, 78])
+
+            win._io_busy = True
+            win._handle_wm_dropfiles(79)
+            check("WM_DROPFILES 忙碌时拒绝并 DragFinish",
+                  uipi_finished == [77, 78, 79])
+            win._io_busy = False
+
+            called = []
+            orig_handle = win._handle_wm_dropfiles
+            win._handle_wm_dropfiles = lambda h: called.append(h)
+            try:
+                msg = wintypes.MSG()
+                msg.message = W.WM_DROPFILES
+                msg.wParam = 88
+                handled, _ = win.nativeEvent("windows_generic_MSG", ctypes.addressof(msg))
+                check("nativeEvent 拦截 WM_DROPFILES",
+                      handled is True and called == [88])
+            finally:
+                win._handle_wm_dropfiles = orig_handle
+        finally:
+            W.drag_query_file = orig_dq_file
+            W.drag_query_point = orig_dq_point
+            W.drag_finish = orig_df
+
+        # ---------- 第 7 步：列表逐像素滚动 / 右侧防遮挡 ----------
+        check("磁盘列表逐像素滚动",
+              win.drive_list.verticalScrollMode()
+              == M.QAbstractItemView.ScrollMode.ScrollPerPixel)
+        check("磁盘列表滚动步长 <= 20",
+              win.drive_list.verticalScrollBar().singleStep() <= 20,
+              f"-> {win.drive_list.verticalScrollBar().singleStep()}")
+        check("右侧卡片已加宽容纳滚动条",
+              win.right_card.width() >= 316, f"-> {win.right_card.width()}")
+        check("右侧滚动区存在", win.right_scroll is not None)
 
         # ---------- 第 5 步：窗口关闭等待后台任务 ----------
         close_root = os.path.join(tmp, "close_drive") + os.sep

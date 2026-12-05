@@ -419,7 +419,7 @@ class IconWriter:
         os.makedirs(folder, exist_ok=True)
         ico_path = os.path.join(folder, "icon.ico")
         if source_pil is not None:
-            base = render_cropped_pil(source_pil, crop, 512) if crop else source_pil
+            base = render_cropped_pil(source_pil, crop, None) if crop else source_pil
             if base is None:
                 raise ValueError("裁剪区域无效")
             style = style or RenderStyle()

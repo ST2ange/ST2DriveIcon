@@ -16,9 +16,9 @@
 5. **UI 不再同步阻塞**：预览走 `QThreadPool`，写盘/恢复/导出走 `QThread`；主线程负责策略确认、弹窗和最终状态。
 6. **热插拔自动刷新**：`WM_DEVICECHANGE` 经 350ms 防抖触发扫描；I/O 忙碌时延后到任务结束。
 7. **关闭窗口有线程收尾**：`closeEvent` 停止定时器、作废预览 generation、取消 I/O 并等待线程/预览池结束，避免 `QThread: Destroyed while thread is still running`。
-8. **当前测试基线**：`smoke_test.py` 167/167；`regression_test.py` 205/205；pytest 统一入口 2/2。
+8. **当前测试基线**：`smoke_test.py` 168/168；`regression_test.py` 247/247；pytest 统一入口 2/2。
 9. **构建已自动化**：根目录 `python build.py` 做版本/资源检查、测试门禁、PyInstaller 打包、EXE 版本与 SHA-256 验收。
-10. **不可违反的产品红线**：不恢复圆角预设、刷新缓存按钮、批量应用按钮、回滚按钮；拖图到磁盘行只挂图不自动写盘；透明度用 A 通道长条；方向键 1px；多选时图片/裁剪按盘独立，样式全局同步。
+10. **第 7 步真机升级**：风格预设、自定义导出文件夹、不透明吸管+鼠标捕获、Alt+滚轮准心缩放、右键平移、UIPI 管理员拖放、多选汇总、逐像素滚动。产品红线不变：不恢复圆角预设/刷新缓存/批量应用/回滚按钮，拖图到行只挂图不写盘，样式全局同步。
 
 ---
 
@@ -50,13 +50,13 @@
 | 项目 | 状态 |
 |---|---|
 | 版本 | **2.13.0** |
-| 入口 | `src/main.py`，约 90 行，薄入口 + re-export 门面 |
+| 入口 | `src/main.py`，约 91 行，薄入口 + re-export 门面 |
 | 应用包 | `src/driveicon/`，核心与 UI 分层 |
-| 发布 exe | `DriveIconStudio.exe`，**55,102,223 B** |
+| 发布 exe | `DriveIconStudio.exe`，**55,143,265 B** |
 | exe VersionInfo | FileVersion/ProductVersion = **2.13.0** |
-| exe SHA-256 | `22C9FFAB16B01C44E6E49909CA8C21C111A93EE86793C03945BA6C38D00E37E0` |
+| exe SHA-256 | `995C7A30E054E098165F8551157E55272FE7681593BBAE3BE517B9B9B8EC42C5` |
 | EXE 形态 | PyInstaller `--onefile --windowed --uac-admin`，启动请求管理员权限 |
-| 测试 | smoke 167/167；regression 205/205；pytest 2/2 |
+| 测试 | smoke 168/168；regression 247/247；pytest 2/2 |
 | 构建 | `python build.py`（测试门禁 + 打包 + 产物验收） |
 | 代码管理 | 已初始化 Git；`.gitignore` 忽略构建、测试缓存和 exe |
 | 构建缓存 | `build/`、`dist/`、`.spec`、`.pytest_cache/` 由构建脚本清理 |
@@ -70,26 +70,28 @@
 ```text
 D:\DriveIconStudio\
 ├─ src\
-│  ├─ main.py                         90 行   薄入口：日志、QApplication、MainWindow、兼容 re-export
+│  ├─ main.py                         91 行   薄入口：日志、QApplication、MainWindow、兼容 re-export
 │  ├─ driveicon\
 │  │  ├─ __init__.py                   3 行
 │  │  ├─ qt_compat.py                 53 行   PySide6 优先 / PyQt6 回退的 Qt 导入层
 │  │  ├─ constants.py                 86 行   版本、形状/文件/注册表/Win32 常量、resource_path
 │  │  ├─ models.py                    84 行   DriveEntry / NormalizedCrop / RenderStyle
-│  │  ├─ win32_api.py                423 行   纯 ctypes Win32、autorun、注册表、Shell、盘符扫描
-│  │  ├─ imaging.py                  324 行   纯 Pillow 图像、蒙版、描边、阴影、7 层 ICO
-│  │  ├─ session.py                  166 行   SessionStore / DriveDraft / DraftStateMap
-│  │  ├─ policy.py                   127 行   DrivePolicy：READONLY / SYSTEM / BOOT_PE / NORMAL
+│  │  ├─ win32_api.py                508 行   纯 ctypes Win32、autorun、注册表、Shell、UIPI 拖放
+│  │  ├─ imaging.py                  328 行   纯 Pillow 图像、蒙版、描边、阴影、7 层 ICO、高清直出
+│  │  ├─ session.py                  174 行   SessionStore / DriveDraft / DraftStateMap（含 pan）
+│  │  ├─ policy.py                   128 行   DrivePolicy：READONLY / SYSTEM / BOOT_PE / NORMAL
+│  │  ├─ presets.py                  160 行   风格预设持久化（%LOCALAPPDATA%）
 │  │  ├─ writer.py                   462 行   IconWriter：两阶段写盘、Undo Log、恢复、导出
 │  │  └─ ui\
 │  │     ├─ __init__.py                2 行
-│  │     ├─ main_window.py          1949 行   UI 编排、异步任务、忙碌互斥、热插拔、closeEvent
-│  │     ├─ cropper.py               762 行   ImageCropper：归一化裁剪 + 显示投影
-│  │     ├─ color_picker.py          423 行   ColorSquare / ScreenColorPicker / ColorPickerDialog
+│  │     ├─ main_window.py          2263 行   UI 编排、异步、预设、导出、UIPI、多选汇总、closeEvent
+│  │     ├─ cropper.py               823 行   ImageCropper：归一化裁剪 + pan + Alt 准心缩放
+│  │     ├─ color_picker.py          449 行   ColorSquare / ScreenColorPicker / ColorPickerDialog
+│  │     ├─ export_dialog.py          97 行   导出自定义目录/文件夹名对话框
 │  │     ├─ theme.py                 360 行   深/浅主题、系统主题检测、QSS
 │  │     └─ widgets.py               232 行   DriveListWidget / DriveRowDelegate / PreviewBox / FlatComboBox
-│  ├─ smoke_test.py                  808 行   167 项无头验收
-│  ├─ regression_test.py            1683 行   205 项回归与第 6 步边角测试
+│  ├─ smoke_test.py                  820 行   168 项无头验收
+│  ├─ regression_test.py            2028 行   247 项回归与第 7 步真机升级测试
 │  ├─ make_icon.py                   163 行   生成 app.ico（非运行时）
 │  ├─ app.ico                                应用/EXE 图标，必须 add-data
 │  ├─ check.png                              QCheckBox 白色对勾，必须 add-data
@@ -150,8 +152,8 @@ python src\regression_test.py
 pytest -q
 ```
 
-- `smoke_test.py`：167/167。
-- `regression_test.py`：205/205。
+- `smoke_test.py`：168/168。
+- `regression_test.py`：247/247。
 - `pytest -q`：2/2；`tests/test_all.py` 用子进程分别运行上述两个脚本并断言退出码和 `0 failed`，因此两套脚本仍可独立运行。
 - `pytest` 不是运行时依赖；当前开发环境安装 pytest 9.2.0。
 - 测试只使用临时目录、假盘符和 stub；**不写真实 C:/F:/HKLM**。
@@ -526,11 +528,11 @@ write_drive(entry, base_pil, style, ...)
 
 | 文件 | 结果 | 说明 |
 |---|---|---|
-| `src/smoke_test.py` | **167 / 167** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
-| `src/regression_test.py` | **205 / 205** | 回归 + 架构重构 + 第 6 步边角 |
+| `src/smoke_test.py` | **168 / 168** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
+| `src/regression_test.py` | **247 / 247** | 回归 + 架构重构 + 第 7 步真机升级 |
 | `tests/test_all.py` + pytest | **2 / 2** | 子进程串联两套脚本并断言 0 failed |
 
-### 11.2 第 4/5/6 步新增重点
+### 11.2 第 4/5/6/7 步新增重点
 
 - `IconWriter` 事务失败补偿：
   - 旧 ICO + 第三方 autorun 字节精确还原；
@@ -564,6 +566,18 @@ write_drive(entry, base_pil, style, ...)
 - **`IconWriter` 属性边角**：commit 前只清目标自身属性；记录 `ico_hidden` / `inf_hidden`，早期失败不丢 `autorun.inf` 的隐藏+系统属性；移除无用 legacy 备份。
 - **滚轮零变形**：`wheelEvent()` 同步 `_norm_crop.zoom` 后 `_project_norm_to_crop()`，0.4x↔1.0x 往返归一化框不变。
 - **PE 识别补强**：`EFI\BOOT` 纳入引导特征；第三方 autorun 探测传入真实盘符。
+
+第 7 步真机升级重点：
+
+- **顶部精简 + 卡片**：移除标题旁作者徽章；页脚/窗口标题保留品牌；header 放入 `Card` 容器。
+- **高清一次降采样**：`render_cropped_pil(out_size=None)` 直接取原图裁剪像素，写盘/导出 PNG 直接以高清基图生成 7 层。
+- **风格预设**：`presets.py` 持久化到 `%LOCALAPPDATA%\DriveIconStudio\presets.json`；内置默认 + 自定义保存/覆盖确认/删除保护。
+- **不透明吸管**：移除 `WA_TranslucentBackground`，全屏截图铺底，`grabMouse`/`grabKeyboard`，快速甩动不穿透。
+- **多选汇总**：`lbl_usage`、多选容量/已挂图/风险汇总；多选时禁用改名，单选恢复。
+- **自定义导出**：`ExportDialog` 选目录 + 文件夹名，Windows 非法字符校验。
+- **Alt+滚轮/平移**：`_pan` 纳入状态，Alt 以光标为锚点缩放，右键拖拽平移，`NormalizedCrop` 零变形。
+- **UIPI 拖放**：纯 ctypes `RevokeDragDrop` / `DragAcceptFiles` / `WM_DROPFILES` 白名单；管理员下资源管理器拖图可用；非管理员和 Qt 原生拖放保留。
+- **滚动体验**：磁盘列表 `ScrollPerPixel`（步长 14），右侧卡片 316px + 右边距 18px。
 
 ### 11.3 测试安全
 
@@ -609,23 +623,27 @@ write_drive(entry, base_pil, style, ...)
 
 ```text
 DriveIconStudio.exe
-55,102,223 B
+55,143,265 B
 2.13.0
-SHA-256 22C9FFAB16B01C44E6E49909CA8C21C111A93EE86793C03945BA6C38D00E37E0
+SHA-256 995C7A30E054E098165F8551157E55272FE7681593BBAE3BE517B9B9B8EC42C5
 ```
 
 ### 12.3 源码哈希
 
 ```text
-src/main.py                         22CBA30F25703014A44F0953DAEB5C30FDF2C95A1DB04B993D03E6C00DF84DED
-src/driveicon/ui/main_window.py     47A643347AA54A737966FF5F9AFC97660ABAAEB5E050E10C83B61763416195EC
-src/driveicon/ui/cropper.py         C2070E16626F30B2C2C2991016C897DD6175C8978911B29243DF35858E3CC8D7
-src/driveicon/writer.py            10322B777FDE2A650E05B7B514ADB84734D5A344FE5DB8BF3A9BBBDD10A7FD6E
-src/driveicon/policy.py            78CFA1E69799F5D348A0AD2042538A70FD408FAD2E2FCF3FC5B4A770AD5FC531
-src/driveicon/session.py            31BDF295747C5C2569621D6ABD26BC7C0514625EEC16FA47910FFEABD2DF4F2D
-src/driveicon/imaging.py            10D3757C460A9DF63DEC843EEC753DAA4321F416B8425092A988E94B59639F88
-src/smoke_test.py                   D9E2D7C13F0854355825CA60168ABE47CB0E7BE192C2D085C9AB02C368A4B53D
-src/regression_test.py              B78593EB3BE154128CFC6D220943ED39550B00F0A2A5FF31A6AC9458DAD54F26
+src/main.py                         69049226B286748E512597C0E99E68ABDBBAB6DA98264F4F2E427C50A9336063
+src/driveicon/ui/main_window.py     268D8990780F884FAE87764692531510126BDECFECD6D753F73EC44A9AEC8BA0
+src/driveicon/ui/cropper.py         2DB4EE7A21F970D559EFED1F6041ABF325863641B87921DB12FBEED176C253B9
+src/driveicon/ui/color_picker.py    CE0A74F3BF7070492FD5A01DE89A4292445189C274AA16C38D3062F91F77939F
+src/driveicon/ui/export_dialog.py   7898E3D2409C19634DE7F4937B79C0D8F6FF9BBB405C330EB2936DC23B88313B
+src/driveicon/presets.py            D3E8F2AA86205B9B372F1F8BDAC5044ED479347250E0EF54D2212CABF39F888E
+src/driveicon/writer.py             2F8D50CD5FF790896D92E181350530C2373AB2E63DE3E2E8634A934832D49BBE
+src/driveicon/policy.py             78CFA1E69799F5D348A0AD2042538A70FD408FAD2E2FCF3FC5B4A770AD5FC531
+src/driveicon/session.py            37C9E8D9D8EFB0EB4924EE1509E4553A91628F817A92537973F251465FF59C08
+src/driveicon/imaging.py            9C91B80D37DF7DE16C501D72D2AFDFC07BCE5DD40D09C3C74C49CC111D44877B
+src/driveicon/win32_api.py          0F646980E96CE1AF143583F1F09ED7B55E2531583992A917D229C5084590A6A0
+src/smoke_test.py                   12F9ABE79FDC93E63846B970F32F98B7AA8AFD72025AE71B073D0C3C19264DD5
+src/regression_test.py              4D0C782A8FB25D460C93600CFCCAE250FA57D4826E0D36E89B28CD4110320FAD
 build.py                            0499C12050F0251156AFB5D2C13A661F7228708B66A297CEB746C669BB38884E
 tests/test_all.py                   141F3F56CE9AC4976B24CE4134FF70465A9F6DA266E8C5804F6C3AE274D4EA83
 pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18965513F711104155F913
@@ -661,6 +679,8 @@ pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18
 7. **`DraftStateMap` / `_crop_states` legacy 视图**：保留兼容，不是新代码推荐接口。
 8. **PyInstaller 单文件启动器双进程**：任务管理器出现两个同名进程是正常现象。
 9. **构建环境双 Qt 绑定**：PyInstaller 排除 PyQt6，避免双绑定收集失败。
+10. **UIPI 拖放依赖 Windows 消息过滤器**：仅在管理员模式启用；极少数安全软件可能拦截 `ChangeWindowMessageFilterEx`，此时 Qt 原生拖放在非管理员下仍可用。
+11. **预设文件是本机用户数据**：`%LOCALAPPDATA%\DriveIconStudio\presets.json`；文件损坏时自动忽略自定义预设并回退内置默认。
 
 ---
 

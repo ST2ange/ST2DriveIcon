@@ -35,6 +35,8 @@ class ImageCropper(QWidget):
         self._image: Optional[QImage] = None
         self._pil_cache: Optional[Image.Image] = None
         self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
+        self._press_pan = QPointF(0.0, 0.0)
         self._crop = QRectF()
         self._norm_crop: Optional[NormalizedCrop] = None
         self._mode: Optional[str] = None
@@ -62,6 +64,7 @@ class ImageCropper(QWidget):
         self._pil_cache = None
         self._crop = QRectF()
         self._norm_crop = None
+        self._pan = QPointF(0.0, 0.0)
         self._mode = None
         self._preview_pm = pixmap
         self._preview_title = title
@@ -86,6 +89,7 @@ class ImageCropper(QWidget):
             ) if norm is not None else None,
             "crop": QRectF(self._crop),
             "zoom": self._zoom,
+            "pan": (self._pan.x(), self._pan.y()),
             "shape": self._shape,
             "radius": self._radius_percent,
             "lock_aspect": self._lock_aspect,
@@ -96,6 +100,11 @@ class ImageCropper(QWidget):
         self._image = state["image"]
         self._pil_cache = None
         self._zoom = float(state.get("zoom", 1.0))
+        pan = state.get("pan") or (0.0, 0.0)
+        try:
+            self._pan = QPointF(float(pan[0]), float(pan[1]))
+        except Exception:
+            self._pan = QPointF(0.0, 0.0)
         self._shape = state.get("shape", SHAPE_SQUARE)
         self._radius_percent = float(state.get("radius", DEFAULT_RADIUS_PERCENT / 100.0))
         self._preview_pm = None
@@ -156,6 +165,7 @@ class ImageCropper(QWidget):
         self._image = image
         self._pil_cache = None
         self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
         self._reset_crop()
         self.update()
         self.cropChanged.emit()
@@ -215,12 +225,28 @@ class ImageCropper(QWidget):
         scale = base * self._zoom
         w = iw * scale
         h = ih * scale
-        x = (size.width() - w) / 2.0
-        y = (size.height() - h) / 2.0
+        x = (size.width() - w) / 2.0 + self._pan.x()
+        y = (size.height() - h) / 2.0 + self._pan.y()
         return QRectF(x, y, w, h)
 
     def _image_rect(self) -> QRectF:
         return self._image_rect_for_size(self.size())
+
+    def _clamp_pan(self) -> None:
+        """限制平移，避免整张图被完全拖出画布。"""
+        if not self.has_image():
+            self._pan = QPointF(0.0, 0.0)
+            return
+        keep = 24.0
+        rect = self._image_rect()
+        if rect.right() < keep:
+            self._pan.setX(self._pan.x() + (keep - rect.right()))
+        elif rect.left() > self.width() - keep:
+            self._pan.setX(self._pan.x() - (rect.left() - (self.width() - keep)))
+        if rect.bottom() < keep:
+            self._pan.setY(self._pan.y() + (keep - rect.bottom()))
+        elif rect.top() > self.height() - keep:
+            self._pan.setY(self._pan.y() - (rect.top() - (self.height() - keep)))
 
     def _project_norm_to_crop(self) -> None:
         """把归一化裁剪投影为当前控件/缩放下的显示框。"""
@@ -526,6 +552,13 @@ class ImageCropper(QWidget):
             return
         self.setFocus()
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            self._mode = "pan"
+            self._press_pos = pos
+            self._press_pan = QPointF(self._pan)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         mode = self._hit_test(pos)
@@ -541,6 +574,18 @@ class ImageCropper(QWidget):
         if not self.has_image():
             return
         pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+
+        if self._mode == "pan":
+            self._pan = QPointF(
+                self._press_pan.x() + pos.x() - self._press_pos.x(),
+                self._press_pan.y() + pos.y() - self._press_pos.y(),
+            )
+            self._clamp_pan()
+            self._project_norm_to_crop()
+            self.update()
+            self.cropChanged.emit()
+            event.accept()
+            return
 
         if self._mode is None:
             self.setCursor(self._cursor_for(self._hit_test(pos)))
@@ -677,6 +722,7 @@ class ImageCropper(QWidget):
     def mouseReleaseEvent(self, event):
         if self._mode is not None:
             self._mode = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
             self.update()
         event.accept()
 
@@ -736,20 +782,35 @@ class ImageCropper(QWidget):
         if abs(new_zoom - self._zoom) < 1e-6:
             return
 
-        # 图像以控件中心为缩放锚点，裁剪框也必须用同一锚点，否则缩放时内容会漂移
-        anchor = QPointF(self.width() / 2.0, self.height() / 2.0)
+        pos = event.position() if hasattr(event, "position") else QPointF(event.pos())
+        old_rect = self._image_rect()
+        u = v = 0.5
+        if not old_rect.isEmpty():
+            u = (pos.x() - old_rect.x()) / old_rect.width()
+            v = (pos.y() - old_rect.y()) / old_rect.height()
 
         ratio = new_zoom / self._zoom
         self._zoom = new_zoom
-
-        if not self._crop.isEmpty():
-            r = self._crop
-            self._crop = QRectF(
-                anchor.x() + (r.x() - anchor.x()) * ratio,
-                anchor.y() + (r.y() - anchor.y()) * ratio,
-                r.width() * ratio,
-                r.height() * ratio,
+        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        if alt and not old_rect.isEmpty():
+            # Alt+滚轮：保持光标下的原图点不动（PS 指哪缩哪）
+            iw, ih = self._image.width(), self._image.height()
+            pad = 16.0
+            base = min(max(1.0, self.width() - pad * 2) / iw,
+                       max(1.0, self.height() - pad * 2) / ih)
+            nw = iw * base * new_zoom
+            nh = ih * base * new_zoom
+            self._pan = QPointF(
+                pos.x() - u * nw - (self.width() - nw) / 2.0,
+                pos.y() - v * nh - (self.height() - nh) / 2.0,
             )
+        else:
+            # 普通滚轮：以控件中心为锚点，pan 按比例收拢回居中
+            self._pan = QPointF(self._pan.x() * ratio, self._pan.y() * ratio)
+            if new_zoom <= 1.0:
+                self._pan = QPointF(self._pan.x() * 0.5, self._pan.y() * 0.5)
+        self._clamp_pan()
+
         if self._norm_crop is not None:
             # 归一化框是跨缩放真相：只同步 zoom 后重新投影，
             # 避免缩小到 MIN_CROP 下限时反算把 _norm_crop 永久撑大。

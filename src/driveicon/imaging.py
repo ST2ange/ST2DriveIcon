@@ -279,8 +279,8 @@ def resize_rgba(img: Image.Image, size: int) -> Image.Image:
 
 
 def render_cropped_pil(source_pil: Image.Image, crop: NormalizedCrop,
-                       out_size: int = 512) -> Optional[Image.Image]:
-    """纯函数：按归一化裁剪从原图取图，不依赖任何 QWidget。"""
+                       out_size: Optional[int] = 512) -> Optional[Image.Image]:
+    """纯函数：按归一化裁剪从原图取图；out_size=None 返回原始裁剪像素。"""
     if source_pil is None or crop is None:
         return None
     if source_pil.mode != "RGBA":
@@ -293,11 +293,13 @@ def render_cropped_pil(source_pil: Image.Image, crop: NormalizedCrop,
     if crop.lock_aspect:
         side = min(x2 - x1, y2 - y1)
         box = (x1, y1, x1 + side, y1 + side)
-        target = (out_size, out_size)
+        target = (side, side) if out_size is None else (out_size, out_size)
     else:
         bw, bh = x2 - x1, y2 - y1
         box = (x1, y1, x2, y2)
-        if bw >= bh:
+        if out_size is None:
+            target = (bw, bh)
+        elif bw >= bh:
             target = (out_size, max(1, int(round(out_size * bh / bw))))
         else:
             target = (max(1, int(round(out_size * bw / bh))), out_size)
@@ -308,12 +310,14 @@ def render_cropped_pil(source_pil: Image.Image, crop: NormalizedCrop,
 
 
 def render_icon_pil(source_pil: Image.Image, crop: NormalizedCrop,
-                    style: RenderStyle, out_size: int = 512) -> Optional[Image.Image]:
+                    style: RenderStyle, out_size: Optional[int] = 512) -> Optional[Image.Image]:
     """纯函数：裁剪 + 形状/描边/阴影，供预览、导出和写盘复用。"""
     base = render_cropped_pil(source_pil, crop, out_size)
     if base is None:
         return None
     w, h = base.size
+    if out_size is None:
+        out_size = max(w, h)
     if w >= h:
         fw, fh = out_size, max(8, int(round(out_size * h / w)))
     else:

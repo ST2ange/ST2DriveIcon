@@ -3,6 +3,7 @@
 import html
 import logging
 import os
+import sys
 import time
 import threading
 from ctypes import wintypes
@@ -18,10 +19,12 @@ from ..imaging import *
 from ..session import DriveDraft, DraftStateMap, SessionStore
 from ..policy import RiskLevel, assess_drive_policy
 from ..writer import IconWriter
+from ..presets import DEFAULT_PRESET_NAME, PresetStore, StylePreset
 from .theme import *
 from .widgets import *
 from .color_picker import *
 from .cropper import *
+from .export_dialog import *
 
 
 class PreviewSignals(QObject):
@@ -93,7 +96,7 @@ class IOWorker(QThread):
             entry = job["entry"]
             self.progress.emit(f"正在写入 {entry.letter}: ({index}/{total})…")
             try:
-                base = render_cropped_pil(job["source_pil"], job["crop"], 512)
+                base = render_cropped_pil(job["source_pil"], job["crop"], None)
                 if base is None:
                     raise ValueError("裁剪区域无效")
                 info = self.writer.write_drive(
@@ -152,6 +155,8 @@ class MainWindow(QMainWindow):
         self._session = SessionStore()
         self._draft_map = DraftStateMap(self._session)
         self._writer = IconWriter()
+        self._preset_store = PresetStore()
+        self._last_export_dir = ""
         self.dark = detect_dark_mode()
         self.theme = THEME_DARK if self.dark else THEME_LIGHT
         self.theme_mode = "auto"                     # auto / dark / light
@@ -182,6 +187,7 @@ class MainWindow(QMainWindow):
         self._pending_hotplug_refresh = False
         self._io_cancel = threading.Event()
         self._closing = False
+        self._uipi_drop_enabled = False
         self._hotplug_timer = QTimer(self)
         self._hotplug_timer.setSingleShot(True)
         self._hotplug_timer.setInterval(350)
@@ -233,6 +239,7 @@ class MainWindow(QMainWindow):
                 self.restoreGeometry(geometry)
             except Exception:
                 pass
+        self._last_export_dir = str(self._settings.value("export_dir", "") or "")
 
     def _connect_system_theme(self) -> None:
         try:
@@ -245,6 +252,40 @@ class MainWindow(QMainWindow):
     def _on_system_scheme_changed(self, *_args) -> None:
         if self.theme_mode == "auto":
             self._apply_theme()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if (not self._uipi_drop_enabled and sys.platform == "win32"
+                and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+                and win32.is_admin()):
+            try:
+                hwnd = int(self.winId())
+                if win32.enable_uipi_file_drop(hwnd):
+                    self._uipi_drop_enabled = True
+            except Exception:
+                logging.exception("enable_uipi_file_drop failed")
+
+    def _handle_wm_dropfiles(self, hdrop: int) -> None:
+        """管理员模式 WM_DROPFILES 路由：磁盘行挂图，其他区域导入当前盘。"""
+        try:
+            if self._io_busy:
+                self.statusBar().showMessage("后台任务执行中，已忽略拖入的文件")
+                return
+            path = win32.drag_query_file(hdrop, 0)
+            if not path:
+                return
+            if os.path.splitext(path)[1].lower() not in SUPPORTED_IMAGE_EXT:
+                return
+            x, y = win32.drag_query_point(hdrop)
+            viewport = self.drive_list.viewport()
+            local = viewport.mapFrom(self, QPointF(x, y).toPoint())
+            row = self.drive_list.indexAt(local).row()
+            if 0 <= row < len(self._drives):
+                self._on_image_dropped(row, path)
+            else:
+                self._load_image(path)
+        finally:
+            win32.drag_finish(hdrop)
 
     def _save_window_settings(self) -> None:
         try:
@@ -289,8 +330,13 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(20, 18, 20, 14)
         outer.setSpacing(16)
 
-        # 顶部标题栏
-        header = QHBoxLayout()
+        # 顶部标题栏（与三栏一致的卡片容器）
+        header_card = QFrame()
+        header_card.setObjectName("Card")
+        self.header_card = header_card
+        header = QHBoxLayout(header_card)
+        header.setContentsMargins(16, 12, 16, 12)
+        header.setSpacing(10)
         title_box = QVBoxLayout()
         title_box.setSpacing(3)
 
@@ -299,14 +345,6 @@ class MainWindow(QMainWindow):
         lbl_title = QLabel(APP_NAME)
         lbl_title.setObjectName("Title")
         title_row.addWidget(lbl_title)
-
-        self.lbl_badge = QLabel()
-        self.lbl_badge.setObjectName("AuthorBadge")
-        self.lbl_badge.setTextFormat(Qt.TextFormat.RichText)
-        self.lbl_badge.setText(
-            'ST2ange | <span style="color:#4c8dff; font-weight:600;">大肥鱼</span>'
-        )
-        title_row.addWidget(self.lbl_badge)
         title_row.addStretch(1)
         title_box.addLayout(title_row)
 
@@ -330,7 +368,7 @@ class MainWindow(QMainWindow):
         self.btn_refresh = QPushButton("刷新盘符")
         self.btn_refresh.clicked.connect(self._refresh_drives)
         header.addWidget(self.btn_refresh)
-        outer.addLayout(header)
+        outer.addWidget(header_card)
 
         # 主体三栏
         body = QHBoxLayout()
@@ -350,6 +388,10 @@ class MainWindow(QMainWindow):
         self.drive_list = DriveListWidget()
         self.drive_list.setSpacing(2)
         self.drive_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.drive_list.setVerticalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.drive_list.verticalScrollBar().setSingleStep(14)
         self.drive_list.setToolTip("Ctrl / Shift 可多选多个磁盘，点「确定并应用图标」会一次写入全部选中磁盘；也可以把图片拖到某一行")
         self._drive_delegate = DriveRowDelegate(self.drive_list)
         self.drive_list.setItemDelegate(self._drive_delegate)
@@ -373,6 +415,10 @@ class MainWindow(QMainWindow):
             Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft
         )
         left_layout.addWidget(self.lbl_drive_info)
+
+        self.lbl_usage = QLabel("空间占用：—")
+        self.lbl_usage.setObjectName("Subtitle")
+        left_layout.addWidget(self.lbl_usage)
 
         self.usage_bar = QProgressBar()
         self.usage_bar.setFixedHeight(6)
@@ -501,7 +547,8 @@ class MainWindow(QMainWindow):
 
         self.lbl_hint = QLabel(
             "拖角缩放　·　Alt 拖角 = 居中缩放　·　Ctrl 拖边 = 对边同步　·　"
-            "Shift 拖角 = 强制正方形　·　1 / 2 / 3 切形状　·　Enter 应用　·　Esc 取消"
+            "Shift 拖角 = 强制正方形　·　Alt+滚轮 = 指哪缩哪　·　右键拖 = 平移画布　·　"
+            "1 / 2 / 3 切形状　·　Enter 应用　·　Esc 取消"
         )
         self.lbl_hint.setObjectName("HintBar")
         self.lbl_hint.setWordWrap(True)
@@ -513,12 +560,14 @@ class MainWindow(QMainWindow):
         # 右：预览与应用
         right_card = QFrame()
         right_card.setObjectName("Card")
+        self.right_card = right_card
         right_card_outer = QVBoxLayout(right_card)
         right_card_outer.setContentsMargins(0, 0, 0, 0)
         right_card_outer.setSpacing(0)
 
         right_scroll = QScrollArea()
         right_scroll.setObjectName("RightScroll")
+        self.right_scroll = right_scroll
         right_scroll.setWidgetResizable(True)
         right_scroll.setFrameShape(QFrame.Shape.NoFrame)
         right_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -527,7 +576,7 @@ class MainWindow(QMainWindow):
         right_inner = QWidget()
         right_inner.setObjectName("RightInner")
         right_layout = QVBoxLayout(right_inner)
-        right_layout.setContentsMargins(14, 14, 10, 14)
+        right_layout.setContentsMargins(14, 14, 18, 14)
         right_layout.setSpacing(10)
         right_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         right_scroll.setWidget(right_inner)
@@ -537,13 +586,33 @@ class MainWindow(QMainWindow):
         action_box = QWidget()
         action_box.setObjectName("ActionBox")
         action_layout = QVBoxLayout(action_box)
-        action_layout.setContentsMargins(14, 0, 10, 14)
+        action_layout.setContentsMargins(14, 0, 18, 14)
         action_layout.setSpacing(10)
         right_card_outer.addWidget(action_box)
 
         lbl_right = QLabel("效果预览")
         lbl_right.setObjectName("SectionTitle")
         right_layout.addWidget(lbl_right)
+
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(6)
+        lbl_preset = QLabel("风格预设")
+        lbl_preset.setObjectName("SectionTitle")
+        preset_row.addWidget(lbl_preset)
+        self.cmb_preset = FlatComboBox()
+        self.cmb_preset.setMinimumWidth(108)
+        self.cmb_preset.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.cmb_preset.currentIndexChanged.connect(self._on_preset_selected)
+        preset_row.addWidget(self.cmb_preset, 1)
+        self.btn_preset_save = QPushButton("保存")
+        self.btn_preset_save.setFixedWidth(50)
+        self.btn_preset_save.clicked.connect(self._save_preset)
+        preset_row.addWidget(self.btn_preset_save)
+        self.btn_preset_delete = QPushButton("删除")
+        self.btn_preset_delete.setFixedWidth(50)
+        self.btn_preset_delete.clicked.connect(self._delete_preset)
+        preset_row.addWidget(self.btn_preset_delete)
+        right_layout.addLayout(preset_row)
 
         self.preview_256 = PreviewBox(176, "256×256 · 大图标")
         right_layout.addWidget(self.preview_256, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -625,7 +694,7 @@ class MainWindow(QMainWindow):
         self.btn_elevate.setVisible(not win32.is_admin())
         action_layout.addWidget(self.btn_elevate)
 
-        right_card.setFixedWidth(300)
+        right_card.setFixedWidth(316)
         body.addWidget(right_card)
 
         self.statusBar().showMessage(f"就绪　·　{APP_NAME} v{APP_VERSION}　·　{APP_AUTHOR}")
@@ -635,6 +704,7 @@ class MainWindow(QMainWindow):
         self._sync_shape_label()
         self._update_stroke_button()
         self._apply_theme()
+        self._reload_presets()
 
     # ---------- 盘符
 
@@ -733,11 +803,13 @@ class MainWindow(QMainWindow):
     def _reset_drive_ui(self) -> None:
         """清空所有与当前磁盘相关的 UI，避免拔盘/空列表后残留。"""
         self.lbl_drive_info.setText("未选择磁盘")
+        self.lbl_usage.setText("空间占用：—")
         self.cropper.show_preview(None, "", "")
         self.preview_256.clear()
         self.usage_bar.setValue(0)
         self.usage_bar.setToolTip("")
         self.edit_label.clear()
+        self.edit_label.setPlaceholderText("输入新名称")
         self.edit_label.setEnabled(False)
         self.btn_rename.setEnabled(False)
         self.btn_apply.setEnabled(False)
@@ -766,6 +838,85 @@ class MainWindow(QMainWindow):
     def _on_selection_changed(self) -> None:
         self._sync_session_selection()
         self._update_apply_enabled()
+        self._update_selection_summary()
+
+    def _selection_drives(self) -> List[DriveEntry]:
+        rows = []
+        for item in self.drive_list.selectedItems():
+            row = self.drive_list.row(item)
+            if 0 <= row < len(self._drives):
+                rows.append(self._drives[row])
+        return rows
+
+    @staticmethod
+    def _usage_text(used: int, total: int, prefix: str = "空间占用") -> str:
+        percent = (used / total * 100.0) if total else 0.0
+        return (
+            f"{prefix}：已用 {human_size(used)} / {human_size(total)}"
+            f"（{percent:.1f}%）"
+        )
+
+    def _update_selection_summary(self) -> None:
+        if not hasattr(self, "lbl_usage"):
+            return
+        selected = self._selection_drives()
+        if len(selected) >= 2:
+            total = sum(d.total for d in selected)
+            free = sum(d.free for d in selected)
+            used = max(0, total - free)
+            percent = (used / total * 100.0) if total else 0.0
+            self.usage_bar.setValue(int(percent * 10))
+            self.usage_bar.setToolTip(
+                f"多选共 {len(selected)} 个磁盘：已用 {human_size(used)} / 共 {human_size(total)}"
+            )
+            self.lbl_usage.setText(
+                self._usage_text(used, total, f"空间占用（多选 {len(selected)} 盘）")
+            )
+            mounted = sum(
+                1 for d in selected
+                if self._session.get_draft(d.identity) is not None
+            )
+            risks = []
+            for d in selected:
+                badge = assess_drive_policy(d).badge
+                if badge and badge not in risks:
+                    risks.append(badge)
+            letters = "、".join(f"{d.letter}:" for d in selected)
+            risk_line = (
+                f"<br><span style=\"color:{self.theme['danger']};\">"
+                f"风险：{' / '.join(risks)}</span>"
+                if risks else ""
+            )
+            self.lbl_drive_info.setTextFormat(Qt.TextFormat.RichText)
+            self.lbl_drive_info.setText(
+                f"已选中 <b>{len(selected)}</b> 个磁盘：{html.escape(letters)}<br>"
+                f"总容量：{human_size(total)}　总可用：{human_size(free)}<br>"
+                f"多选总占用：{percent:.1f}%　已挂图：{mounted} / {len(selected)}"
+                f"{risk_line}"
+            )
+            if not self.edit_label.hasFocus():
+                self.edit_label.clear()
+            self.edit_label.setPlaceholderText("多选时不支持改名，请单选磁盘")
+            self.edit_label.setEnabled(False)
+            self.btn_rename.setEnabled(False)
+            return
+
+        if self._current is not None:
+            st = custom_icon_status(self._current.letter, self._current.root)
+            self._render_drive_info(self._current, st)
+            used = self._current.total - self._current.free
+            percent = (used / self._current.total * 100.0) if self._current.total else 0.0
+            self.lbl_usage.setText(self._usage_text(used, self._current.total))
+            if not self.edit_label.hasFocus():
+                self.edit_label.setText(self._current.label)
+            self.edit_label.setPlaceholderText("输入新名称")
+            self.edit_label.setEnabled(not self._io_busy)
+            self.btn_rename.setEnabled(not self._io_busy)
+        else:
+            self.lbl_usage.setText("空间占用：—")
+            self.edit_label.setPlaceholderText("输入新名称")
+            self.edit_label.setEnabled(False)
+            self.btn_rename.setEnabled(False)
 
     def _update_apply_enabled(self) -> None:
         """当前图或任一选中盘有草稿时可应用；D 预览 + E 已挂图的多选场景不能被禁用。"""
@@ -778,6 +929,10 @@ class MainWindow(QMainWindow):
         self.btn_apply.setEnabled(enabled)
 
     def _on_drive_selected(self, row: int) -> None:
+        self._on_drive_selected_impl(row)
+        self._update_selection_summary()
+
+    def _on_drive_selected_impl(self, row: int) -> None:
         if row < 0 or row >= len(self._drives):
             self._save_crop_state()
             self._current = None
@@ -803,6 +958,7 @@ class MainWindow(QMainWindow):
         percent = (used / d.total * 100.0) if d.total else 0.0
         self.usage_bar.setValue(int(percent * 10))
         self.usage_bar.setToolTip(f"已用 {human_size(used)} / 共 {human_size(d.total)}")
+        self.lbl_usage.setText(self._usage_text(used, d.total))
         self._render_drive_info(d, st, percent)
         self._sync_session_selection()
 
@@ -900,6 +1056,9 @@ class MainWindow(QMainWindow):
 
     def _rename_drive(self) -> None:
         """修改所选磁盘的卷标（写在磁盘自身，换机有效）。"""
+        if len(self._selection_drives()) >= 2:
+            self._warn("多选不支持改名", "请先单选一个磁盘再修改名称。")
+            return
         if self._current is None:
             self._warn("未选择磁盘", "请先在左侧选择一个磁盘。")
             return
@@ -1057,6 +1216,7 @@ class MainWindow(QMainWindow):
         if self._io_busy:
             return
         self.cropper._zoom = 1.0
+        self.cropper._pan = QPointF(0.0, 0.0)
         self.cropper._reset_crop()
         self.cropper._clamp_crop()
         self.cropper.update()
@@ -1180,6 +1340,144 @@ class MainWindow(QMainWindow):
             self.lbl_shape_state.setText(f"当前形状：圆角 {self.slider_radius.value()}%")
         else:
             self.lbl_shape_state.setText(f"当前形状：{SHAPE_LABELS[shape]}")
+
+    # ---------- 风格预设
+
+    def _reload_presets(self, select_name: Optional[str] = None) -> None:
+        names = self._preset_store.names()
+        self.cmb_preset.blockSignals(True)
+        self.cmb_preset.clear()
+        self.cmb_preset.addItems(names)
+        index = self.cmb_preset.findText(select_name) if select_name else 0
+        self.cmb_preset.setCurrentIndex(max(0, index))
+        self.cmb_preset.blockSignals(False)
+        name = self.cmb_preset.currentText()
+        self.btn_preset_delete.setEnabled(not self._preset_store.is_builtin(name))
+        if select_name:
+            preset = self._preset_store.get(select_name)
+            if preset is not None:
+                self._apply_preset(preset)
+
+    def _on_preset_selected(self, index: int) -> None:
+        if index < 0:
+            return
+        name = self.cmb_preset.currentText()
+        self.btn_preset_delete.setEnabled(not self._preset_store.is_builtin(name))
+        preset = self._preset_store.get(name)
+        if preset is not None:
+            self._apply_preset(preset)
+
+    def _apply_preset(self, preset: StylePreset) -> None:
+        radius = max(0.0, min(0.5, float(preset.radius_percent)))
+        self.cropper.set_shape(preset.shape, radius)
+        btn = self._shape_buttons.get(preset.shape)
+        if btn is not None:
+            btn.setChecked(True)
+        self.slider_radius.blockSignals(True)
+        self.slider_radius.setValue(int(round(radius * 100)))
+        self.slider_radius.blockSignals(False)
+        self.lbl_radius.setText(f"圆角 {int(round(radius * 100))}%")
+
+        self.cropper.set_lock_aspect(bool(preset.lock_aspect))
+        self.chk_lock.blockSignals(True)
+        self.chk_lock.setChecked(bool(preset.lock_aspect))
+        self.chk_lock.blockSignals(False)
+
+        self.chk_stroke.blockSignals(True)
+        self.chk_stroke.setChecked(bool(preset.stroke_enabled))
+        self.chk_stroke.blockSignals(False)
+        self.slider_stroke.blockSignals(True)
+        self.slider_stroke.setValue(int(preset.stroke_px))
+        self.slider_stroke.blockSignals(False)
+        self.lbl_stroke.setText(f"{int(preset.stroke_px)} px")
+        self._stroke_color = QColor(*preset.stroke_color)
+        self._update_stroke_button()
+
+        self.chk_shadow.blockSignals(True)
+        self.chk_shadow.setChecked(bool(preset.shadow_enabled))
+        self.chk_shadow.blockSignals(False)
+        shadow_values = (
+            (self.slid_shadow_angle, int(preset.shadow_angle), "°"),
+            (self.slid_shadow_dist, int(preset.shadow_dist), "px"),
+            (self.slid_shadow_opacity, int(preset.shadow_opacity), "%"),
+            (self.slid_shadow_blur, int(preset.shadow_blur), ""),
+        )
+        for row, (slider, value, suffix) in enumerate(shadow_values):
+            slider.blockSignals(True)
+            slider.setValue(value)
+            slider.blockSignals(False)
+            label = self._shadow_widgets[row * 3 + 2]
+            label.setText(f"{value}{suffix}")
+
+        self.chk_registry.setChecked(bool(preset.write_registry))
+        self._sync_shape_label()
+        self._update_radius_enabled()
+        self._update_previews()
+        self.statusBar().showMessage(f"已应用风格预设：{preset.name}")
+
+    def _current_preset(self, name: str) -> StylePreset:
+        return StylePreset(
+            name=name,
+            shape=self.cropper.shape(),
+            radius_percent=self.slider_radius.value() / 100.0,
+            lock_aspect=self.chk_lock.isChecked(),
+            stroke_enabled=self.chk_stroke.isChecked(),
+            stroke_px=self.slider_stroke.value(),
+            stroke_color=tuple(self._stroke_color.getRgb()),
+            shadow_enabled=self.chk_shadow.isChecked(),
+            shadow_angle=self.slid_shadow_angle.value(),
+            shadow_dist=self.slid_shadow_dist.value(),
+            shadow_opacity=self.slid_shadow_opacity.value(),
+            shadow_blur=self.slid_shadow_blur.value(),
+            write_registry=self.chk_registry.isChecked(),
+        )
+
+    def _save_preset(self) -> None:
+        current = self.cmb_preset.currentText()
+        suggest = "" if self._preset_store.is_builtin(current) else current
+        name, ok = QInputDialog.getText(
+            self, "保存风格预设", "预设名称：", QLineEdit.EchoMode.Normal, suggest
+        )
+        name = (name or "").strip()
+        if not ok or not name:
+            return
+        if self._preset_store.is_builtin(name):
+            self._warn("无法覆盖", "内置预设不可覆盖，请换一个名称。")
+            return
+        existing = self._preset_store.get(name)
+        if existing is not None and not existing.builtin:
+            reply = QMessageBox.question(
+                self, "覆盖预设",
+                f"预设「{name}」已存在，是否覆盖？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+        try:
+            self._preset_store.save(self._current_preset(name))
+        except Exception as exc:
+            self._warn("保存失败", str(exc))
+            return
+        self._reload_presets(select_name=name)
+
+    def _delete_preset(self) -> None:
+        name = self.cmb_preset.currentText()
+        if not name:
+            return
+        if self._preset_store.is_builtin(name):
+            self._warn("无法删除", "内置默认预设不可删除。")
+            return
+        reply = QMessageBox.question(
+            self, "删除预设",
+            f"确定删除风格预设「{name}」吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self._preset_store.delete(name)
+        self._reload_presets()
 
     # ---------- 页脚
 
@@ -1465,6 +1763,7 @@ class MainWindow(QMainWindow):
             self.btn_export.setEnabled(True)
             self.btn_restore.setEnabled(True)
             self._update_apply_enabled()
+            self._update_selection_summary()
 
     def _start_io_worker(self, mode: str, jobs: list, context: dict) -> bool:
         if self._io_thread is not None and self._io_thread.isRunning():
@@ -1658,6 +1957,9 @@ class MainWindow(QMainWindow):
             if not pointer:
                 return False, 0
             msg = wintypes.MSG.from_address(pointer)
+            if msg.message == win32.WM_DROPFILES:
+                self._handle_wm_dropfiles(int(msg.wParam))
+                return True, 0
             if (msg.message == 0x0219
                     and msg.wParam in (0x8000, 0x8004, 0x0007)):
                 self._hotplug_timer.start(350)
@@ -1778,12 +2080,18 @@ class MainWindow(QMainWindow):
             base_name = f"driveicon_{self._current.letter}"
         home = os.path.expanduser("~")
         desktop = os.path.join(home, "Desktop")
-        parent = QFileDialog.getExistingDirectory(
-            self, "选择导出位置", desktop if os.path.isdir(desktop) else home,
-            QFileDialog.Option.ShowDirsOnly,
+        default_dir = self._last_export_dir or (
+            desktop if os.path.isdir(desktop) else home
         )
-        if not parent:
+        dialog = ExportDialog(self, default_dir, base_name)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        parent, base_name = dialog.values()
+        self._last_export_dir = parent
+        try:
+            self._settings.setValue("export_dir", parent)
+        except Exception:
+            pass
 
         job = {"parent": parent, "base_name": base_name}
         if has_image:
@@ -1928,6 +2236,9 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def dragEnterEvent(self, event):
+        if self._io_busy:
+            event.ignore()
+            return
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
                 p = url.toLocalFile()
@@ -1937,6 +2248,9 @@ class MainWindow(QMainWindow):
         event.ignore()
 
     def dropEvent(self, event):
+        if self._io_busy:
+            event.ignore()
+            return
         for url in event.mimeData().urls():
             p = url.toLocalFile()
             if os.path.splitext(p)[1].lower() in SUPPORTED_IMAGE_EXT:

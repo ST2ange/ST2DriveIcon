@@ -19,7 +19,7 @@ try:  # 首选 PySide6
     from PySide6.QtWidgets import (
         QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
         QComboBox, QDialog, QFileDialog, QFileIconProvider, QFrame, QGridLayout,
-        QHBoxLayout, QLabel,
+        QHBoxLayout, QInputDialog, QLabel,
         QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
         QLayout, QProgressBar, QPushButton, QScrollArea,
         QSizePolicy, QSlider, QStyle,
@@ -43,7 +43,7 @@ except ImportError:  # 回退 PyQt6
     from PyQt6.QtWidgets import (
         QAbstractItemView, QApplication, QButtonGroup, QCheckBox,
         QComboBox, QDialog, QFileDialog, QFileIconProvider, QFrame, QGridLayout,
-        QHBoxLayout, QLabel,
+        QHBoxLayout, QInputDialog, QLabel,
         QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
         QLayout, QProgressBar, QPushButton, QScrollArea,
         QSizePolicy, QSlider, QStyle,
