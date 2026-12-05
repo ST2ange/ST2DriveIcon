@@ -4,13 +4,13 @@ import os
 import sys
 from .qt_compat import QIcon
 
-__author__ = "ST2ange | 大肥鱼"
-__copyright__ = "Copyright (c) 2026 ST2ange | 大肥鱼"
+__author__ = "ST2ange | 基米奈 大肥鱼"
+__copyright__ = "Copyright (c) 2026 ST2ange | 基米奈 大肥鱼"
 __license__ = "MIT"
 __version__ = "2.13.0"
 APP_NAME = "ST2 の 磁盘个性化定制Tool"
 APP_VERSION = __version__
-APP_AUTHOR = "ST2ange | 大肥鱼"
+APP_AUTHOR = "ST2ange | 基米奈 大肥鱼"
 BILIBILI_URL = "https://space.bilibili.com/399718078"
 
 SHAPE_SQUARE = "square"
@@ -91,7 +91,7 @@ def app_storage_dir() -> str:
     3. 目标不可写时回退 %LOCALAPPDATA%\\DriveIconStudio。
     """
     override = os.environ.get("DRIVEICON_DATA_DIR")
-    if override:
+    if override and _is_writable(override):
         return override
     if getattr(sys, "frozen", False):
         base = os.path.dirname(os.path.abspath(sys.executable))

@@ -144,8 +144,8 @@ def build_stylesheet(t: dict) -> str:
         border: 1px solid {t['border']};
         border-radius: 8px;
         color: {t['text_dim']};
-        font-size: 11px;
-        padding: 6px 10px;
+        font-size: 10px;
+        padding: 5px 8px;
     }}
     QLabel#SectionTitle {{
         color: {t['text_dim']};
@@ -316,17 +316,31 @@ def build_stylesheet(t: dict) -> str:
     QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{
         background: transparent;
     }}
+    QWidget#FooterBox {{
+        background: transparent;
+        border: none;
+    }}
     QLabel#FooterAuthor {{
         color: {t['text_dim']};
         font-size: 11px;
+        background: transparent;
+        padding: 0;
+    }}
+    QLabel#FooterDivider {{
+        color: {t['border']};
+        font-size: 11px;
+        background: transparent;
+        padding: 0 2px;
     }}
     QPushButton#FooterLink {{
         background: rgba(76, 141, 255, 0.12);
         border: 1px solid rgba(76, 141, 255, 0.35);
-        border-radius: 9px;
+        border-radius: 8px;
         color: {t['accent']};
         font-size: 11px;
-        padding: 1px 10px;
+        padding: 0px 9px;
+        min-height: 17px;
+        max-height: 17px;
     }}
     QPushButton#FooterLink:hover {{
         background: rgba(76, 141, 255, 0.24);

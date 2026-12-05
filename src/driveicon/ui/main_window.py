@@ -20,6 +20,7 @@ from ..session import DriveDraft, DraftStateMap, SessionStore
 from ..policy import RiskLevel, assess_drive_policy
 from ..writer import IconWriter
 from ..presets import DEFAULT_PRESET_NAME, PresetStore, StylePreset
+from ..projects import DriveProjectStore
 from .dialogs import (
     input_text, message_info, message_question, message_warning,
 )
@@ -159,6 +160,7 @@ class MainWindow(QMainWindow):
         self._draft_map = DraftStateMap(self._session)
         self._writer = IconWriter()
         self._preset_store = PresetStore()
+        self._projects = DriveProjectStore()
         self._last_export_dir = ""
         self.dark = detect_dark_mode()
         self.theme = THEME_DARK if self.dark else THEME_LIGHT
@@ -484,7 +486,7 @@ class MainWindow(QMainWindow):
         center_card = QFrame()
         center_card.setObjectName("Card")
         center_layout = QVBoxLayout(center_card)
-        center_layout.setContentsMargins(14, 14, 14, 14)
+        center_layout.setContentsMargins(10, 12, 10, 12)
         center_layout.setSpacing(10)
 
         center_head = QHBoxLayout()
@@ -499,6 +501,15 @@ class MainWindow(QMainWindow):
         self.btn_reset_crop.clicked.connect(self._reset_crop_clicked)
         self.btn_reset_crop.setEnabled(False)
         center_head.addWidget(self.btn_reset_crop)
+
+        self.btn_resume_edit = QPushButton("继续修改")
+        self.btn_resume_edit.setObjectName("ResumeBtn")
+        self.btn_resume_edit.setToolTip(
+            "恢复该磁盘上次应用时的原图、裁剪位置与全部风格参数，继续微调"
+        )
+        self.btn_resume_edit.clicked.connect(self._resume_drive_project)
+        self.btn_resume_edit.setVisible(False)
+        center_head.addWidget(self.btn_resume_edit)
 
         self.btn_cancel = QPushButton("取消编辑")
         self.btn_cancel.clicked.connect(self._cancel_edit)
@@ -566,8 +577,9 @@ class MainWindow(QMainWindow):
         center_layout.addWidget(self.cropper, 1)
 
         self.lbl_hint = QLabel(
-            "拖角 · Alt 居中 · Ctrl 对边 · Shift 正方 · 右键平移\n"
-            "Alt+滚轮准心·Ctrl+V贴图·1/2/3形状·Enter应用·Esc取消"
+            "裁剪：拖角缩放 · Alt 居中 · Ctrl 对边 · Shift 正方形\n"
+            "视图：Alt+滚轮 按鼠标位置缩放 · 右键拖动 平移画布\n"
+            "快捷：Ctrl+V 贴图 · 1/2/3 形状 · Enter 应用 · Esc 取消"
         )
         self.lbl_hint.setObjectName("HintBar")
         self.lbl_hint.setWordWrap(True)
@@ -609,31 +621,33 @@ class MainWindow(QMainWindow):
         action_layout.setSpacing(10)
         right_card_outer.addWidget(action_box)
 
-        lbl_right = QLabel("效果预览")
-        lbl_right.setObjectName("SectionTitle")
-        right_layout.addWidget(lbl_right)
-
-        preset_row = QHBoxLayout()
-        preset_row.setSpacing(6)
-        lbl_preset = QLabel("风格预设")
+        preset_head = QHBoxLayout()
+        preset_head.setSpacing(6)
+        lbl_preset = QLabel("预设")
         lbl_preset.setObjectName("SectionTitle")
-        preset_row.addWidget(lbl_preset)
-        self.cmb_preset = FlatComboBox()
-        self.cmb_preset.setMinimumWidth(108)
-        self.cmb_preset.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.cmb_preset.currentIndexChanged.connect(self._on_preset_selected)
-        preset_row.addWidget(self.cmb_preset, 1)
+        preset_head.addWidget(lbl_preset)
+        preset_head.addStretch(1)
         self.btn_preset_save = QPushButton("保存")
         self.btn_preset_save.setObjectName("CompactBtn")
         self.btn_preset_save.setMinimumWidth(44)
         self.btn_preset_save.clicked.connect(self._save_preset)
-        preset_row.addWidget(self.btn_preset_save)
+        preset_head.addWidget(self.btn_preset_save)
         self.btn_preset_delete = QPushButton("删除")
         self.btn_preset_delete.setObjectName("CompactBtn")
         self.btn_preset_delete.setMinimumWidth(44)
         self.btn_preset_delete.clicked.connect(self._delete_preset)
-        preset_row.addWidget(self.btn_preset_delete)
-        right_layout.addLayout(preset_row)
+        preset_head.addWidget(self.btn_preset_delete)
+        right_layout.addLayout(preset_head)
+
+        self.cmb_preset = FlatComboBox()
+        self.cmb_preset.setMinimumWidth(108)
+        self.cmb_preset.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.cmb_preset.currentIndexChanged.connect(self._on_preset_selected)
+        right_layout.addWidget(self.cmb_preset)
+
+        lbl_right = QLabel("效果预览")
+        lbl_right.setObjectName("SectionTitle")
+        right_layout.addWidget(lbl_right)
 
         self.preview_256 = PreviewBox(176, "256×256 · 大图标")
         right_layout.addWidget(self.preview_256, 0, Qt.AlignmentFlag.AlignHCenter)
@@ -829,6 +843,8 @@ class MainWindow(QMainWindow):
         self.preview_256.clear()
         self.usage_bar.setValue(0)
         self.usage_bar.setToolTip("")
+        if hasattr(self, "btn_resume_edit"):
+            self.btn_resume_edit.setVisible(False)
         self.edit_label.clear()
         self.edit_label.setPlaceholderText("输入新名称")
         self.edit_label.setEnabled(False)
@@ -948,6 +964,20 @@ class MainWindow(QMainWindow):
             self._session.selected_identities
         )
         self.btn_apply.setEnabled(enabled)
+        self._sync_resume_button()
+
+    def _sync_resume_button(self) -> None:
+        """单选且该盘有工程快照时显示「继续修改」；多选/无快照/忙碌时隐藏。"""
+        if not hasattr(self, "btn_resume_edit"):
+            return
+        visible = (
+            not self._io_busy
+            and self._current is not None
+            and len(self._selection_drives()) <= 1
+            and self._projects.has_project(self._current)
+        )
+        self.btn_resume_edit.setVisible(visible)
+        self.btn_resume_edit.setEnabled(visible)
 
     def _on_drive_selected(self, row: int) -> None:
         self._on_drive_selected_impl(row)
@@ -1162,7 +1192,7 @@ class MainWindow(QMainWindow):
         self.cropper.show_preview(
             pm,
             f"{entry.letter}:  {entry.label or '无卷标'}",
-            f"当前图标：{status}　·　点「选择图片」开始替换",
+            self._preview_subtitle(entry, status),
         )
         self.btn_reset_crop.setEnabled(False)
         self.btn_apply.setEnabled(False)
@@ -1178,6 +1208,13 @@ class MainWindow(QMainWindow):
             self.preview_256.setPixmap(pm.scaled(176, 176, keep, smooth))
         self._sync_shape_label()
         self._update_apply_enabled()
+
+    def _preview_subtitle(self, entry: "DriveEntry", status: str) -> str:
+        if self._projects.has_project(entry):
+            return (
+                f"当前图标：{status}　·　可点「继续修改」微调或「选择图片」替换"
+            )
+        return f"当前图标：{status}　·　点「选择图片」开始替换"
 
     # ---------- 图片导入
 
@@ -1462,7 +1499,71 @@ class MainWindow(QMainWindow):
         self._sync_shape_label()
         self._update_radius_enabled()
         self._update_previews()
+        if hasattr(self, "_update_resume_visibility"):
+            self._update_resume_visibility()
         self.statusBar().showMessage(f"已应用风格预设：{preset.name}")
+
+    def _update_resume_visibility(self) -> None:
+        self._sync_resume_button()
+
+    # ---------- 继续修改（工程快照）
+
+    def _resume_drive_project(self) -> None:
+        if self._io_busy or self._current is None:
+            return
+        d = self._current
+        project = self._projects.load_project(d)
+        if project is None:
+            self._warn(
+                "没有可继续的工程",
+                f"{d.letter}: 没有找到可用的工程快照。\n\n"
+                "工程快照存放在软件数据目录，不会写入磁盘根目录。",
+            )
+            self._sync_resume_button()
+            return
+
+        state = {
+            "image": pil_to_qimage(project.source_pil),
+            "source_pil": project.source_pil,
+            "norm_crop": project.norm_crop,
+            "zoom": project.zoom,
+            "pan": project.pan,
+            "shape": project.style.shape,
+            "radius": project.style.radius_percent,
+            "lock_aspect": project.norm_crop.lock_aspect,
+        }
+        self.cropper.set_state(state)
+        self.chk_lock.blockSignals(True)
+        self.chk_lock.setChecked(self.cropper.is_locked())
+        self.chk_lock.blockSignals(False)
+
+        preset = StylePreset(
+            name="工程快照",
+            shape=project.style.shape,
+            radius_percent=project.style.radius_percent,
+            lock_aspect=project.norm_crop.lock_aspect,
+            stroke_enabled=project.stroke_enabled,
+            stroke_px=project.style.stroke_px,
+            stroke_color=tuple(project.style.stroke_color),
+            shadow_enabled=project.shadow_enabled,
+            shadow_angle=int(project.style.shadow[1]) if project.style.shadow else 45,
+            shadow_dist=int(project.style.shadow[0]) if project.style.shadow else 8,
+            shadow_opacity=int(project.style.shadow[2]) if project.style.shadow else 55,
+            shadow_blur=int(project.style.shadow[3]) if project.style.shadow else 6,
+            write_registry=project.write_registry,
+        )
+        self._apply_preset(preset)
+
+        self.btn_reset_crop.setEnabled(True)
+        self.btn_cancel.setEnabled(True)
+        self.btn_apply.setEnabled(True)
+        self.btn_export.setEnabled(True)
+        self.cropper.setFocus()
+        self._save_crop_state()
+        self._update_apply_enabled()
+        self.statusBar().showMessage(
+            f"{d.letter}: 已恢复上次应用前的工程状态，可继续微调"
+        )
 
     def _current_preset(self, name: str) -> StylePreset:
         return StylePreset(
@@ -1530,26 +1631,51 @@ class MainWindow(QMainWindow):
 
     def _build_status_footer(self) -> None:
         footer = QWidget()
+        footer.setObjectName("FooterBox")
+        footer.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        footer.setStyleSheet("background: transparent;")
+        footer.setFixedHeight(18)
         lay = QHBoxLayout(footer)
-        lay.setContentsMargins(0, 0, 10, 0)
-        lay.setSpacing(10)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        lay.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         author = QLabel()
         author.setObjectName("FooterAuthor")
         author.setTextFormat(Qt.TextFormat.RichText)
-        author.setText(
-            '作者 ST2ange | <span style="color:#4c8dff;font-weight:600;">大肥鱼</span>'
+        author.setFixedHeight(17)
+        author.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
+        author.setText(self._footer_author_html())
         lay.addWidget(author)
 
-        btn = QPushButton("BiliBili 主页")
+        divider = QLabel("|")
+        divider.setObjectName("FooterDivider")
+        divider.setFixedHeight(17)
+        lay.addWidget(divider)
+
+        self.btn_bilibili = QPushButton("BiliBili 主页")
+        btn = self.btn_bilibili
         btn.setObjectName("FooterLink")
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.setToolTip(BILIBILI_URL)
+        btn.setFixedHeight(17)
         btn.clicked.connect(self._open_bilibili)
         lay.addWidget(btn)
 
+        self._footer_box = footer
+        self._footer_author = author
         self.statusBar().addPermanentWidget(footer)
+
+    def _footer_author_html(self) -> str:
+        accent = self.theme["accent"]
+        base = html.escape(APP_AUTHOR.split("|")[0].strip())
+        highlight = html.escape(APP_AUTHOR.split("|", 1)[1].strip())
+        return (
+            f'<span style="color:{self.theme["text_dim"]};">作者 {base} |</span> '
+            f'<span style="color:{accent};font-weight:600;">{highlight}</span>'
+        )
 
     def _open_bilibili(self) -> None:
         QDesktopServices.openUrl(QUrl(BILIBILI_URL))
@@ -1590,6 +1716,8 @@ class MainWindow(QMainWindow):
             self.drive_list.viewport().update()
         self._update_admin_badge()
         self._update_stroke_button()
+        if hasattr(self, "_footer_author"):
+            self._footer_author.setText(self._footer_author_html())
         if hasattr(self, "_current") and self._current is not None:
             st = custom_icon_status(self._current.letter, self._current.root)
             self._render_drive_info(self._current, st)
@@ -1797,6 +1925,12 @@ class MainWindow(QMainWindow):
                        self.btn_reset_crop, self.btn_cancel):
             widget.setEnabled(not busy)
         self.btn_elevate.setEnabled(not busy)
+        if hasattr(self, "btn_resume_edit"):
+            self.btn_resume_edit.setEnabled(not busy)
+            self.btn_resume_edit.setVisible(
+                not busy and self._projects.has_project(self._current)
+                and self._current is not None
+            )
         if not busy:
             current = self._current
             cropping = self.cropper.has_image()
@@ -1897,7 +2031,23 @@ class MainWindow(QMainWindow):
         failed = list(context.get("failed", [])) + list(result.get("failed", []))
         if result.get("fatal"):
             failed.append(result["fatal"])
+        jobs_by_identity = {
+            job["entry"].identity: job for job in context.get("jobs", [])
+        }
         for entry, _info in ok:
+            job = jobs_by_identity.get(entry.identity)
+            if job is not None:
+                self._projects.save_project(
+                    entry,
+                    job["source_pil"],
+                    job["crop"],
+                    job["zoom"],
+                    job["pan"],
+                    job["style"],
+                    job["stroke_enabled"],
+                    job["shadow_enabled"],
+                    job["write_registry"],
+                )
             self._session.pop_draft(entry.identity)
         self._refresh_drives(save_current=False)
         current_identity = context.get("current_identity")
@@ -2079,7 +2229,11 @@ class MainWindow(QMainWindow):
                     draft.norm_crop.w, draft.norm_crop.h,
                     draft.norm_crop.zoom, draft.norm_crop.lock_aspect,
                 ).clamp(),
+                "zoom": float(draft.zoom),
+                "pan": tuple(draft.pan),
                 "style": style,
+                "stroke_enabled": self.chk_stroke.isChecked(),
+                "shadow_enabled": self.chk_shadow.isChecked(),
                 "write_registry": self._session.write_registry,
             })
 
@@ -2089,6 +2243,7 @@ class MainWindow(QMainWindow):
             "current_identity": current_identity,
             "current_had_state": current_had_state,
             "style": style,
+            "jobs": jobs,
         }
         if not jobs:
             self._finish_apply({"ok": [], "failed": []}, context)
@@ -2342,7 +2497,7 @@ class MainWindow(QMainWindow):
         )
         if paste:
             focus = QApplication.focusWidget()
-            if isinstance(focus, QLineEdit):
+            if isinstance(focus, QLineEdit) or self.edit_label.hasFocus():
                 super().keyPressEvent(event)
                 return
             self._paste_from_clipboard()

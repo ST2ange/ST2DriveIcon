@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """DriveIcon Studio 兼容入口/门面。
 
+作者：ST2ange | 基米奈 大肥鱼
 应用实现已拆分到 driveicon 包；本文件保留启动入口并向后兼容 re-export。
 """
 import logging
@@ -15,6 +16,7 @@ from driveicon.imaging import *
 from driveicon.session import *
 from driveicon.policy import *
 from driveicon.presets import *
+from driveicon.projects import *
 from driveicon.writer import *
 from driveicon.ui.theme import *
 from driveicon.ui.widgets import *

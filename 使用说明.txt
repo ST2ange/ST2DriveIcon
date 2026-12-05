@@ -1,5 +1,5 @@
 ﻿【ST2 の 磁盘个性化定制Tool · 使用说明】
-版本 2.13.0　作者：ST2ange | 大肥鱼
+版本 2.13.0　作者：ST2ange | 基米奈 大肥鱼
 
 ■ 分发形态
   只需要一个 DriveIconStudio.exe，双击即用，会弹 UAC（写注册表/改卷标需要管理员）。
@@ -66,5 +66,5 @@
 
 ■ 源代码
   src\main.py（薄入口）　src\driveicon\（分层模块）　src\make_icon.py
-  src\smoke_test.py（170 项）　src\regression_test.py（274 项）
+  src\smoke_test.py（168 项）　src\regression_test.py（301 项）
   测试/构建：pytest、build.py

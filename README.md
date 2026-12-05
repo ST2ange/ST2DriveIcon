@@ -2,7 +2,7 @@
 
 **一键盘符图标定制工具** · Windows 桌面应用
 
-作者：**ST2ange | 大肥鱼**
+作者：**ST2ange | 基米奈 大肥鱼**
 
 > 纯原创实现，采用 `src/main.py` 薄入口 + `src/driveicon/` 分层架构，不依赖任何第三方封装库。运行依赖仅 PySide6（GUI）与 Pillow（图像处理）；测试/发布额外使用 pytest 与 PyInstaller。
 
@@ -117,11 +117,14 @@ pyinstaller --noconfirm --onefile --windowed ^
 - **新增**：自定义描边取色器，支持 HSV 十字拖动、色相条、A 通道长条、桌面吸管；拖动/吸色时主预览实时变化，取消恢复原色
 - **新增**：裁剪框方向键微调，↑↓←→ 每次 1px，Shift+方向键 10px；到边界自动停住
 - **修复**：勾选描边/阴影后复选框指示器消失；改用显式蓝色对勾样式
-- **测试**：`smoke_test.py` 170 项；`regression_test.py` 274 项；pytest 统一入口 2 项（串联两套脚本）
+- **测试**：`smoke_test.py` 168 项；`regression_test.py` 301 项；pytest 统一入口 2 项（串联两套脚本）
 - **新增**：风格预设保存/复用/删除；自定义导出目录与文件夹名；原图高清直出；Alt+滚轮准心缩放、右键平移
 - **新增**：全主题化弹窗；关闭前未保存提醒；`Ctrl+V` 剪贴板贴图；绿色便携（EXE 同级存配置/日志）
 - **修复**：管理员模式 UIPI 拖放失效；吸管快速甩动穿透；多选汇总与改名互斥；列表逐像素滚动、右侧参数防遮挡
 - **修复**：Windows 下 `Alt+滚轮` 被 Qt 折成水平角增量导致失效；小尺寸阴影边距过度缩窄；预设按钮文字截断
+- **新增**：预设控制两行布局（预设/保存/删除 + 下拉框独占一行），删除按钮不再溢出
+- **新增**：PSD 式「继续修改」工程快照；应用后保留原图、裁剪、缩放、平移与全套风格，U 盘换盘符可按卷序列号找回
+- **优化**：底部快捷键提示改为裁剪/视图/快捷三行分组；作者署名更新为 `ST2ange | 基米奈 大肥鱼`，页脚透明化并限制在状态栏内
 
 ### v2.12.0
 
@@ -192,7 +195,7 @@ pyinstaller --noconfirm --onefile --windowed ^
 - **变更**：快捷键只保留 Esc / Enter / 1·2·3，其余（空格平移、滚轮缩放、方向键等）已移除
 - **新增**：修饰键缩放 —— Alt 拖角居中缩放、Ctrl 拖边对边同步、Shift 拖角强制正方形；
   拖到图片边缘即停，**不带动对侧**
-- 变更：更名为「ST2 の 磁盘个性化定制Tool」，作者栏「大肥鱼」标蓝
+- 变更：更名为「ST2 の 磁盘个性化定制Tool」，作者栏「基米奈 大肥鱼」标蓝
 
 ### v2.7.0
 
@@ -314,10 +317,11 @@ DriveIconStudio/
 │  │  ├─ policy.py         # DrivePolicy：系统盘/PE/只读盘
 │  │  ├─ writer.py         # IconWriter 两阶段事务 + 恢复/导出
 │  │  ├─ presets.py        # 风格预设持久化
+│  │  ├─ projects.py       # 每盘工程快照（继续修改）
 │  │  ├─ qt_compat.py      # PySide6 优先 / PyQt6 回退
 │  │  └─ ui/               # MainWindow / 裁剪 / 取色器 / 对话框 / 主题 / 控件
-│  ├─ smoke_test.py        # 无头验收测试，170 项断言
-│  ├─ regression_test.py   # 回归测试，274 项断言
+│  ├─ smoke_test.py        # 无头验收测试，168 项断言
+│  ├─ regression_test.py   # 回归测试，301 项断言
 │  ├─ make_icon.py         # 生成 app.ico
 │  ├─ app.ico              # 应用图标
 │  ├─ check.png            # 复选框对勾
@@ -356,7 +360,7 @@ pytest -q
 
 ## 许可
 
-[MIT](LICENSE) © 2026 ST2ange | 大肥鱼
+[MIT](LICENSE) © 2026 ST2ange | 基米奈 大肥鱼
 
 ---
 

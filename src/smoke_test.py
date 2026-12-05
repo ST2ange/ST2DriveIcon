@@ -509,12 +509,15 @@ def main():
     )
     check("页脚作者保留",
           footer_author is not None and "ST2ange" in footer_author.text()
-          and "大肥鱼" in footer_author.text(),
+          and "基米奈 大肥鱼" in footer_author.text(),
           f"-> {footer_author.text() if footer_author else None}")
     check("提示栏含 Alt", "Alt" in win.lbl_hint.text())
     check("提示栏含 Esc", "Esc" in win.lbl_hint.text())
-    check("提示栏含 Alt+滚轮与右键平移",
-          "Alt+滚轮" in win.lbl_hint.text() and "右键平移" in win.lbl_hint.text())
+    check("提示栏为三行分组",
+          win.lbl_hint.text().count("\n") == 2
+          and "裁剪：" in win.lbl_hint.text()
+          and "视图：" in win.lbl_hint.text()
+          and "快捷：" in win.lbl_hint.text())
 
     print("\n[33] 鼠标交互实测（走真实事件路径）")
     from PySide6.QtGui import QMouseEvent

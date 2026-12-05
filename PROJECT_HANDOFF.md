@@ -16,10 +16,10 @@
 5. **UI 不再同步阻塞**：预览走 `QThreadPool`，写盘/恢复/导出走 `QThread`；主线程负责策略确认、弹窗和最终状态。
 6. **热插拔自动刷新**：`WM_DEVICECHANGE` 经 350ms 防抖触发扫描；I/O 忙碌时延后到任务结束。
 7. **关闭窗口有线程收尾**：`closeEvent` 停止定时器、作废预览 generation、取消 I/O 并等待线程/预览池结束，避免 `QThread: Destroyed while thread is still running`。
-8. **当前测试基线**：`smoke_test.py` 170/170；`regression_test.py` 274/274；pytest 统一入口 2/2。
+8. **当前测试基线**：`smoke_test.py` 168/168；`regression_test.py` 301/301；pytest 统一入口 2/2。
 9. **构建已自动化**：根目录 `python build.py` 做版本/资源检查、测试门禁、PyInstaller 打包、EXE 版本与 SHA-256 验收。
-10. **绿色便携**：预设 / 设置 INI / 日志全部放在 `DriveIconStudio.exe` 同级目录（`app_storage_dir()`），U 盘换盘符也不影响读取；只有目录不可写才回退 `%LOCALAPPDATA%`。
-11. **第 8 步升级**：主题化对话框、关闭未保存提醒、`Ctrl+V` 贴图、`Alt+滚轮` 修复 Windows 水平角增量、两行提示栏、紧凑预设按钮、带版本号的头部卡片。
+10. **绿色便携**：预设 / 工程快照 / 设置 INI / 日志全部放在 `DriveIconStudio.exe` 同级目录（`app_storage_dir()`），U 盘换盘符也不影响读取；只有目录不可写才回退 `%LOCALAPPDATA%`。
+11. **第 9 步升级**：预设两行布局、三行分组提示栏、作者署名更新与页脚美化、PSD 式“继续修改”工程快照。
 
 ---
 
@@ -35,7 +35,7 @@
 - 想把图标导出成 ICO/PNG 套装，给文件夹、快捷方式、网页 favicon 用的人。
 - 需要同时处理多块盘、每块盘用不同图片的人。
 - 需要修改卷标（磁盘名称）并让名称跨电脑保留的人。
-- 作者：**ST2ange | 大肥鱼**；许可证 MIT。
+- 作者：**ST2ange | 基米奈 大肥鱼**；许可证 MIT。
 
 ### 1.3 明确的非目标
 
@@ -51,13 +51,13 @@
 | 项目 | 状态 |
 |---|---|
 | 版本 | **2.13.0** |
-| 入口 | `src/main.py`，约 95 行，薄入口 + re-export 门面 |
+| 入口 | `src/main.py`，约 97 行，薄入口 + re-export 门面 |
 | 应用包 | `src/driveicon/`，核心与 UI 分层 |
-| 发布 exe | `DriveIconStudio.exe`，**55,152,241 B** |
+| 发布 exe | `DriveIconStudio.exe`，**55,162,714 B** |
 | exe VersionInfo | FileVersion/ProductVersion = **2.13.0** |
-| exe SHA-256 | `9DAB32C5D1C6DE39CC4B2EE3CC0F5F2301AD644D58258EB5FDA1BF5F45A0E82C` |
+| exe SHA-256 | `2B80A04218B3A361ACA07F95D4EDDA7F636D8F41484C53248A8F8453F2F9FD83` |
 | EXE 形态 | PyInstaller `--onefile --windowed --uac-admin`，启动请求管理员权限 |
-| 测试 | smoke 170/170；regression 274/274；pytest 2/2 |
+| 测试 | smoke 168/168；regression 301/301；pytest 2/2 |
 | 数据存储 | 便携：`app_storage_dir()`（EXE 同级）；不可写才回退 `%LOCALAPPDATA%\DriveIconStudio` |
 | 构建 | `python build.py`（测试门禁 + 打包 + 产物验收） |
 | 代码管理 | 已初始化 Git；`.gitignore` 忽略构建、测试缓存和 exe |
@@ -83,18 +83,19 @@ D:\DriveIconStudio\
 │  │  ├─ session.py                  174 行   SessionStore / DriveDraft / DraftStateMap（含 pan）
 │  │  ├─ policy.py                   131 行   DrivePolicy：READONLY / SYSTEM / BOOT_PE / NORMAL
 │  │  ├─ presets.py                  161 行   风格预设持久化（便携数据目录）
+│  │  ├─ projects.py                 296 行   每盘工程快照（source.png + project.json）
 │  │  ├─ writer.py                   467 行   IconWriter：两阶段写盘、Undo Log、恢复、导出
 │  │  └─ ui\
 │  │     ├─ __init__.py                2 行
-│  │     ├─ main_window.py          2375 行   UI 编排、异步、预设、导出、UIPI、关闭确认、Ctrl+V
+│  │     ├─ main_window.py          2530 行   UI 编排、异步、预设、工程快照、导出、UIPI、关闭确认
 │  │     ├─ cropper.py               829 行   ImageCropper：归一化裁剪 + pan + Alt 准心缩放
 │  │     ├─ color_picker.py          449 行   ColorSquare / ScreenColorPicker / ColorPickerDialog
 │  │     ├─ dialogs.py               220 行   StyledMessageDialog / StyledInputDialog + 兼容桩桥接
 │  │     ├─ export_dialog.py          97 行   导出自定义目录/文件夹名对话框
-│  │     ├─ theme.py                 380 行   深/浅主题、系统主题检测、QSS（含 CompactBtn/对话框）
+│  │     ├─ theme.py                 394 行   深/浅主题、系统主题检测、QSS（含 CompactBtn/页脚）
 │  │     └─ widgets.py               232 行   DriveListWidget / DriveRowDelegate / PreviewBox / FlatComboBox
-│  ├─ smoke_test.py                  827 行   170 项无头验收
-│  ├─ regression_test.py            2215 行   274 项回归与第 8 步真机打磨测试
+│  ├─ smoke_test.py                  830 行   168 项无头验收
+│  ├─ regression_test.py            2475 行   301 项回归与第 9 步工程快照测试
 │  ├─ make_icon.py                   163 行   生成 app.ico（非运行时）
 │  ├─ app.ico                                应用/EXE 图标，必须 add-data
 │  ├─ check.png                              QCheckBox 白色对勾，必须 add-data
@@ -155,8 +156,8 @@ python src\regression_test.py
 pytest -q
 ```
 
-- `smoke_test.py`：170/170。
-- `regression_test.py`：274/274。
+- `smoke_test.py`：168/168。
+- `regression_test.py`：301/301。
 - `pytest -q`：2/2；`tests/test_all.py` 用子进程分别运行上述两个脚本并断言退出码和 `0 failed`，因此两套脚本仍可独立运行。
 - `pytest` 不是运行时依赖；当前开发环境安装 pytest 9.2.0。
 - 测试只使用临时目录、假盘符和 stub；**不写真实 C:/F:/HKLM**。
@@ -531,11 +532,11 @@ write_drive(entry, base_pil, style, ...)
 
 | 文件 | 结果 | 说明 |
 |---|---|---|
-| `src/smoke_test.py` | **170 / 170** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
-| `src/regression_test.py` | **274 / 274** | 回归 + 架构重构 + 第 8 步真机打磨 |
+| `src/smoke_test.py` | **168 / 168** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
+| `src/regression_test.py` | **301 / 301** | 回归 + 架构重构 + 第 9 步工程快照 |
 | `tests/test_all.py` + pytest | **2 / 2** | 子进程串联两套脚本并断言 0 failed |
 
-### 11.2 第 4/5/6/7/8 步新增重点
+### 11.2 第 4/5/6/7/8/9 步新增重点
 
 - `IconWriter` 事务失败补偿：
   - 旧 ICO + 第三方 autorun 字节精确还原；
@@ -595,6 +596,14 @@ write_drive(entry, base_pil, style, ...)
 - **阴影边距按比例**：`needed = (dist + blur*2 + 2) * scale_ref/256`，64px 不再过度缩窄；256px 行为不变。
 - **`_io_busy` 全入口复核**：`dragEnterEvent` / `dropEvent` / `WM_DROPFILES` / `Ctrl+V` / `_load_image` 全部拦截。
 
+第 9 步工程快照重点：
+
+- **预设两行布局**：第一行「预设 + 保存 + 删除」，第二行下拉框独占；按钮完整落在右卡片内。
+- **三行提示栏**：`裁剪 / 视图 / 快捷` 三组，1200×720 下逐行 QFontMetrics 校验不折行。
+- **作者署名**：统一为 `ST2ange | 基米奈 大肥鱼`；页脚 `FooterBox` 透明、无右侧色块、高度限制在状态栏内。
+- **`DriveProjectStore`**：`app_storage_dir()/DriveIconStudio_projects/<安全卷键>/`，内含无损 `source.png` 与 `project.json`；优先 identity 精确匹配，失败后按 serial 跨盘符匹配；损坏 JSON/缺图安全返回 None。
+- **继续修改**：应用成功后自动保存本次 job 的原图、norm_crop、zoom、pan 与全部风格参数；预览态显示按钮，恢复后 100% 还原并可继续微调；恢复即写入草稿，受关闭未保存提醒保护。
+
 ### 11.3 测试安全
 
 - `QT_QPA_PLATFORM=offscreen`。
@@ -639,29 +648,30 @@ write_drive(entry, base_pil, style, ...)
 
 ```text
 DriveIconStudio.exe
-55,152,241 B
+55,162,714 B
 2.13.0
-SHA-256 9DAB32C5D1C6DE39CC4B2EE3CC0F5F2301AD644D58258EB5FDA1BF5F45A0E82C
+SHA-256 2B80A04218B3A361ACA07F95D4EDDA7F636D8F41484C53248A8F8453F2F9FD83
 ```
 
 ### 12.3 源码哈希
 
 ```text
-src/main.py                         49D3E016BCC286353A52D6420307BE331F353C5F230BA6C53E7DA5BAEFC1EA86
-src/driveicon/ui/main_window.py     1D6E88344F153801E952874AC553057F443D3DE0B92D5FFB7D4467CA66E9ABF1
+src/main.py                         C672FEFE3D4DDD8A2D19529E7D9A9CA96EFF0C7A0834B01ED06411B2FBA44CAC
+src/driveicon/ui/main_window.py     FFB767BAB4FBEDBEB9AE4942797F85745188E137CCE26352549777B5DFCCDE11
+src/driveicon/projects.py           1F420EF03022BF7409F359D4AAE6E173649534F13BBADA5312CCB28866C722A8
 src/driveicon/ui/cropper.py         6526D36490B40AC6719578FA6A67584C8C1DD9C93F87DF8964905C1319527621
+src/driveicon/ui/theme.py           8015E5EAA856BE8BCF2E8F9BBD856B82E8F05440CB9F96BC44BAC3C914E8455D
+src/driveicon/constants.py          2DCEAF2B2ABB6596DD5698AEE424081F3292046BB933B3B88382BD5876BAC1E5
+src/driveicon/imaging.py            FDD95E097DCA5947816A59DB78DCCB92730ECB36807A5FD2D1B020AAACE80BF7
 src/driveicon/ui/dialogs.py         7040394ABF3C74D4A37150DA0F36B6761AABD36B158CC233FE47BD57BA84405D
+src/driveicon/presets.py            AE761624A19CEFB0D261D5BD7A3753C2F601E80FF198B90D1D68A5AC5BDE3FF4
 src/driveicon/ui/color_picker.py    CE0A74F3BF7070492FD5A01DE89A4292445189C274AA16C38D3062F91F77939F
 src/driveicon/ui/export_dialog.py   7898E3D2409C19634DE7F4937B79C0D8F6FF9BBB405C330EB2936DC23B88313B
-src/driveicon/ui/theme.py           676335D7790B82F82EEB0BC1A1DEAD87FF08006BB246FC6EC2DA742A7FFC89A1
-src/driveicon/presets.py            AE761624A19CEFB0D261D5BD7A3753C2F601E80FF198B90D1D68A5AC5BDE3FF4
-src/driveicon/constants.py          B47E23F0AE8992C2BD9132E1CD5271750F10746CFB4BFBE3FB900440EBFBCF40
-src/driveicon/imaging.py            FDD95E097DCA5947816A59DB78DCCB92730ECB36807A5FD2D1B020AAACE80BF7
 src/driveicon/win32_api.py          0F646980E96CE1AF143583F1F09ED7B55E2531583992A917D229C5084590A6A0
 src/driveicon/writer.py             2F8D50CD5FF790896D92E181350530C2373AB2E63DE3E2E8634A934832D49BBE
 src/driveicon/session.py            37C9E8D9D8EFB0EB4924EE1509E4553A91628F817A92537973F251465FF59C08
-src/smoke_test.py                   1BC55DCFF9FE067F0F865B3383E0D40924E2601F43C2ED69C252115851DF5705
-src/regression_test.py              40E3557F9617E7B6AC3949870066D5DDCA8C45D501706BBBE463050EE8FD96F2
+src/smoke_test.py                   7C14907CD56BCA45047CDB368C7F157B50AD07AF63AEB779EBB708D1A3169455
+src/regression_test.py              4241797C894F95D16C481A8DB00CAEE0D4ABAE97210057FA9F66472EEDBB3486
 build.py                            0499C12050F0251156AFB5D2C13A661F7228708B66A297CEB746C669BB38884E
 tests/test_all.py                   141F3F56CE9AC4976B24CE4134FF70465A9F6DA266E8C5804F6C3AE274D4EA83
 pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18965513F711104155F913

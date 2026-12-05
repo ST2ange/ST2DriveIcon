@@ -1630,7 +1630,7 @@ def main():
         )
         check("页脚作者品牌保留",
               footer_author is not None and "ST2ange" in footer_author.text()
-              and "大肥鱼" in footer_author.text())
+              and "基米奈 大肥鱼" in footer_author.text())
         check("窗口标题保留应用名与版本",
               M.APP_NAME in win.windowTitle()
               and f"v{M.APP_VERSION}" in win.windowTitle()
@@ -1978,14 +1978,22 @@ def main():
                   btn.objectName() == "CompactBtn" and btn.minimumWidth() >= 44,
                   f"-> min={btn.minimumWidth()} need≈{need}")
 
-        # ---------- 第 8 步：提示栏严格两行且不折行 ----------
+        # ---------- 第 8 步：提示栏严格三行且不折行 ----------
+        win.resize(1200, 720)
+        app.processEvents()
         hint_lines = win.lbl_hint.text().split("\n")
-        check("提示栏严格 2 行", len(hint_lines) == 2, f"-> {len(hint_lines)}")
+        check("提示栏严格 3 行", len(hint_lines) == 3, f"-> {len(hint_lines)}")
+        check("提示栏分组含裁剪/视图/快捷",
+              hint_lines[0].startswith("裁剪：")
+              and hint_lines[1].startswith("视图：")
+              and hint_lines[2].startswith("快捷："))
         fm = _FM(win.lbl_hint.font())
         avail = win.lbl_hint.width() - 20
         widest = max(fm.horizontalAdvance(line) for line in hint_lines)
         check("提示栏每行都不超过可用宽度",
               widest <= avail, f"-> {widest}px / {avail}px")
+        win.resize(1280, 800)
+        app.processEvents()
 
         # ---------- 第 8 步：Alt+滚轮兼容水平角增量 ----------
         win._load_image(img_path)
@@ -2079,6 +2087,50 @@ def main():
             else:
                 os.environ["DRIVEICON_DATA_DIR"] = old_data_env
 
+        # 便携冻结目录模拟 + 不可写回退
+        frozen_dir = os.path.join(tmp, "frozen_exe_dir")
+        os.makedirs(frozen_dir, exist_ok=True)
+        orig_frozen = getattr(sys, "frozen", None)
+        orig_executable = sys.executable
+        old_frozen_env = os.environ.pop("DRIVEICON_DATA_DIR", None)
+        try:
+            sys.frozen = True
+            sys.executable = os.path.join(frozen_dir, "DriveIconStudio.exe")
+            check("冻结运行数据目录为 EXE 同级",
+                  os.path.normcase(os.path.abspath(M.app_storage_dir()))
+                  == os.path.normcase(os.path.abspath(frozen_dir)),
+                  M.app_storage_dir())
+            frozen_store = M.PresetStore()
+            frozen_store.save(M.StylePreset(name="U盘预设"))
+            check("冻结运行预设落在 EXE 同级",
+                  os.path.exists(os.path.join(
+                      frozen_dir, "DriveIconStudio_presets.json")))
+        finally:
+            if orig_frozen is None:
+                try:
+                    del sys.frozen
+                except AttributeError:
+                    pass
+            else:
+                sys.frozen = orig_frozen
+            sys.executable = orig_executable
+            if old_frozen_env is not None:
+                os.environ["DRIVEICON_DATA_DIR"] = old_frozen_env
+
+        blocker = os.path.join(tmp, "blocker_file")
+        with open(blocker, "w", encoding="utf-8") as f:
+            f.write("x")
+        os.environ["DRIVEICON_DATA_DIR"] = os.path.join(blocker, "sub")
+        try:
+            fallback = M.app_storage_dir()
+            check("数据目录不可写时安全回退",
+                  os.path.normcase(os.path.abspath(fallback))
+                  != os.path.normcase(os.path.abspath(
+                      os.environ["DRIVEICON_DATA_DIR"])),
+                  fallback)
+        finally:
+            os.environ.pop("DRIVEICON_DATA_DIR", None)
+
         # ---------- 第 8 步：Ctrl+V 贴图 ----------
         paste_target = win._current or (win._drives[0] if win._drives else None)
         win.cropper.show_preview(None, "", "")
@@ -2105,10 +2157,30 @@ def main():
         win._paste_from_clipboard()
         check("Ctrl+V 忙碌时拒绝贴图", not win.cropper.has_image())
         win._io_busy = False
+        win.activateWindow()
+        win.raise_()
+        app.processEvents()
         win.edit_label.setFocus()
         app.processEvents()
-        check("输入框内 Ctrl+V 不抢快捷键",
-              M.MainWindow._paste_from_clipboard.__name__ == "_paste_from_clipboard")
+        win.cropper.show_preview(None, "", "")
+        clip.setImage(clip_img)
+        QApplication.sendEvent(
+            win,
+            QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_V,
+                      Qt.KeyboardModifier.ControlModifier),
+        )
+        app.processEvents()
+        check("输入框焦点下 Ctrl+V 不抢占贴图", not win.cropper.has_image())
+        win.cropper.setFocus()
+        app.processEvents()
+        QApplication.sendEvent(
+            win,
+            QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_V,
+                      Qt.KeyboardModifier.ControlModifier),
+        )
+        app.processEvents()
+        check("主窗口 Ctrl+V 实际触发贴图", win.cropper.has_image())
+        clip.clear()
         win.cropper.clearFocus()
 
         # ---------- 第 8 步：关闭未保存确认 ----------
@@ -2146,6 +2218,194 @@ def main():
         width256 = (solid256[2] - solid256[0]) if solid256 else 0
         check("256px 阴影留边与旧行为一致",
               150 <= width256 <= 200, f"-> 实心宽 {width256}/256")
+
+        # ---------- 第 9 步：预设两行布局不溢出 ----------
+        save_geo = win.btn_preset_save.geometry()
+        del_geo = win.btn_preset_delete.geometry()
+        save_pos = win.btn_preset_save.mapTo(win.right_card, QPoint(0, 0))
+        del_pos = win.btn_preset_delete.mapTo(win.right_card, QPoint(0, 0))
+        check("保存/删除按钮完整落在右侧卡片内",
+              save_pos.x() + save_geo.width() <= win.right_card.width()
+              and del_pos.x() + del_geo.width() <= win.right_card.width(),
+              f"-> save_right={save_pos.x() + save_geo.width()} "
+              f"del_right={del_pos.x() + del_geo.width()} card={win.right_card.width()}")
+        check("保存/删除按钮互不重叠",
+              save_geo.right() < del_geo.left(),
+              f"-> save={save_geo} del={del_geo}")
+        check("预设下拉框独占整行",
+              win.cmb_preset.parent() is win.btn_preset_save.parent()
+              and win.cmb_preset.width() >= 100,
+              f"-> combo={win.cmb_preset.width()}")
+
+        # ---------- 第 9 步：作者署名 / 页脚高度 ----------
+        check("窗口标题不含作者", "基米奈" not in win.windowTitle())
+        footer_box = win.findChild(M.QWidget, "FooterBox")
+        footer_author = win.findChild(M.QLabel, "FooterAuthor")
+        check("页脚作者含基米奈 大肥鱼",
+              footer_author is not None and "基米奈 大肥鱼" in footer_author.text(),
+              footer_author.text() if footer_author else "")
+        check("页脚高度不越出状态栏",
+              footer_box is not None
+              and footer_box.height() <= win.statusBar().height(),
+              f"-> footer={footer_box.height() if footer_box else None} "
+              f"status={win.statusBar().height()}")
+        check("页脚容器背景透明",
+              footer_box is not None and footer_box.objectName() == "FooterBox")
+
+        # ---------- 第 9 步：工程快照（PSD 模式） ----------
+        proj_dir = os.path.join(tmp, "project_data")
+        old_data_env = os.environ.get("DRIVEICON_DATA_DIR")
+        os.environ["DRIVEICON_DATA_DIR"] = proj_dir
+        proj_root = os.path.join(tmp, "proj_drive") + os.sep
+        os.makedirs(proj_root, exist_ok=True)
+        proj_entry = M.DriveEntry(
+            "E9", proj_root, M.DRIVE_REMOVABLE, "工程盘", "NTFS",
+            2 * 1024 ** 3, 8 * 1024 ** 3, "A1B2C3D4",
+        )
+        orig_volume_info = W.get_volume_info
+        W.get_volume_info = lambda root: ("工程盘", "NTFS", "A1B2C3D4")
+        proj_img_path = os.path.join(tmp, "proj_src.png")
+        make_qimage((120, 60, 200, 255), size=(480, 240)).save(proj_img_path)
+        W.scan_drives = lambda: [proj_entry]
+        proj_win = M.MainWindow()
+        proj_win.show()
+        app.processEvents()
+        proj_win._drives = [proj_entry]
+        proj_win.drive_list.clear()
+        proj_win.drive_list.addItem("E9: 工程盘")
+        proj_win.drive_list.setCurrentRow(0)
+        proj_win._current = proj_entry
+        proj_win._load_image(proj_img_path)
+        proj_win.chk_lock.setChecked(False)
+        proj_win.cropper._zoom = 1.4
+        proj_win.cropper._pan = QPointF(11.0, -7.0)
+        proj_win.cropper._norm_crop = M.NormalizedCrop(
+            0.08, 0.12, 0.7, 0.55, 1.4, False
+        ).clamp()
+        proj_win.cropper._project_norm_to_crop()
+        proj_win._on_shape_changed(M.SHAPE_ROUNDED)
+        proj_win.slider_radius.setValue(33)
+        proj_win.chk_stroke.setChecked(True)
+        proj_win.slider_stroke.setValue(9)
+        proj_win._stroke_color = QColor(160, 60, 220, 210)
+        proj_win.chk_shadow.setChecked(True)
+        proj_win.slid_shadow_angle.setValue(120)
+        proj_win.slid_shadow_dist.setValue(13)
+        proj_win.slid_shadow_opacity.setValue(64)
+        proj_win.slid_shadow_blur.setValue(7)
+        proj_win.chk_registry.setChecked(False)
+        proj_win._save_crop_state()
+        proj_win._apply_icon()
+        check("工程盘应用完成", proj_win.wait_for_tasks())
+        check("应用后生成工程快照",
+              proj_win._projects.has_project(proj_entry))
+        check("目标磁盘根目录无工程文件",
+              not os.path.exists(os.path.join(proj_root, "DriveIconStudio_projects")))
+        snap_folder = proj_win._projects.find_project(proj_entry)
+        check("快照包含 source.png 与 project.json",
+              snap_folder is not None
+              and os.path.exists(os.path.join(snap_folder, "source.png"))
+              and os.path.exists(os.path.join(snap_folder, "project.json")))
+
+        proj_win._show_drive_preview(proj_entry)
+        app.processEvents()
+        check("有工程的盘显示继续修改按钮",
+              proj_win.btn_resume_edit.isVisible()
+              and proj_win.btn_resume_edit.isEnabled())
+        proj_win._resume_drive_project()
+        app.processEvents()
+        check("继续修改恢复原图尺寸",
+              proj_win.cropper.has_image()
+              and proj_win.cropper._image.width() == 480
+              and proj_win.cropper._image.height() == 240)
+        restored = proj_win.cropper._norm_crop
+        check("继续修改恢复归一化裁剪",
+              abs(restored.x - 0.08) < 1e-6 and abs(restored.y - 0.12) < 1e-6
+              and abs(restored.w - 0.7) < 1e-6 and abs(restored.h - 0.55) < 1e-6,
+              f"-> {(restored.x, restored.y, restored.w, restored.h)}")
+        check("继续修改恢复 zoom/pan/lock",
+              abs(proj_win.cropper._zoom - 1.4) < 1e-6
+              and abs(proj_win.cropper._pan.x() - 11.0) < 1e-6
+              and abs(proj_win.cropper._pan.y() + 7.0) < 1e-6
+              and not proj_win.chk_lock.isChecked())
+        check("继续修改恢复圆角/描边/阴影/注册表",
+              proj_win.cropper.shape() == M.SHAPE_ROUNDED
+              and proj_win.slider_radius.value() == 33
+              and proj_win.chk_stroke.isChecked()
+              and proj_win.slider_stroke.value() == 9
+              and proj_win._stroke_color.getRgb() == (160, 60, 220, 210)
+              and proj_win.chk_shadow.isChecked()
+              and proj_win.slid_shadow_angle.value() == 120
+              and proj_win.slid_shadow_dist.value() == 13
+              and proj_win.slid_shadow_opacity.value() == 64
+              and proj_win.slid_shadow_blur.value() == 7
+              and not proj_win.chk_registry.isChecked())
+
+        # 同 serial、换盘符（U 盘换电脑）
+        renamed = M.DriveEntry(
+            "G9", proj_root, M.DRIVE_REMOVABLE, "工程盘", "NTFS",
+            2 * 1024 ** 3, 8 * 1024 ** 3, "A1B2C3D4",
+        )
+        W.scan_drives = lambda: [renamed]
+        proj_win._drives = [renamed]
+        proj_win.drive_list.clear()
+        proj_win.drive_list.addItem("G9: 工程盘")
+        proj_win.drive_list.setCurrentRow(0)
+        proj_win._current = renamed
+        proj_win._update_apply_enabled()
+        check("同 serial 换盘符仍能找到工程",
+              proj_win._projects.has_project(renamed))
+        check("换盘符后继续修改按钮可见",
+              proj_win.btn_resume_edit.isVisible())
+
+        # 没有工程的盘隐藏按钮
+        bare = M.DriveEntry("H9", os.path.join(tmp, "bare") + os.sep,
+                            M.DRIVE_REMOVABLE, "无工程", "NTFS", 1, 1)
+        os.makedirs(bare.root, exist_ok=True)
+        W.scan_drives = lambda: [bare]
+        proj_win._drives = [bare]
+        proj_win.drive_list.clear()
+        proj_win.drive_list.addItem("H9: 无工程")
+        proj_win.drive_list.setCurrentRow(0)
+        proj_win._current = bare
+        proj_win._show_drive_preview(bare)
+        proj_win._update_apply_enabled()
+        check("无工程盘隐藏继续修改按钮",
+              not proj_win.btn_resume_edit.isVisible())
+
+        # 损坏 JSON / 缺失 source.png 安全兜底
+        corrupt_folder = os.path.join(proj_win._projects.root, "corrupt_case")
+        os.makedirs(corrupt_folder, exist_ok=True)
+        with open(os.path.join(corrupt_folder, "project.json"), "w",
+                  encoding="utf-8") as f:
+            f.write("{ broken json")
+        with open(os.path.join(corrupt_folder, "source.png"), "wb") as f:
+            f.write(b"not a png")
+        broken = M.DriveEntry("I9", proj_root, M.DRIVE_REMOVABLE, "损坏", "NTFS", 1, 1)
+        broken.serial = "corrupt_case"
+        check("损坏工程安全返回 None",
+              proj_win._projects.load_project(broken) is None)
+        check("损坏工程不阻塞按钮扫描",
+              proj_win._projects.has_project(broken) is False)
+
+        missing_folder = os.path.join(proj_win._projects.root, "missing_source")
+        os.makedirs(missing_folder, exist_ok=True)
+        with open(os.path.join(missing_folder, "project.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({
+                "identity": "J9:MISSING", "serial": "MISSING",
+                "norm_crop": {"x": 0, "y": 0, "w": 1, "h": 1},
+            }, f)
+        missing = M.DriveEntry("J9", proj_root, M.DRIVE_REMOVABLE, "缺图", "NTFS", 1, 1)
+        missing.serial = "MISSING"
+        check("缺少 source.png 安全返回 None",
+              proj_win._projects.load_project(missing) is None)
+        proj_win.close()
+        W.get_volume_info = orig_volume_info
+        if old_data_env is None:
+            os.environ.pop("DRIVEICON_DATA_DIR", None)
+        else:
+            os.environ["DRIVEICON_DATA_DIR"] = old_data_env
 
         # ---------- 第 5 步：窗口关闭等待后台任务 ----------
         close_root = os.path.join(tmp, "close_drive") + os.sep
