@@ -1,15 +1,12 @@
 # -*- coding: utf-8 -*-
 """主窗口：UI 编排、每盘状态、应用/导出/恢复。"""
-import glob
 import html
 import logging
 import os
-import shutil
 import time
-import ctypes
 import threading
 from ctypes import wintypes
-from typing import List, Optional, Tuple
+from typing import List, Optional
 from PIL import Image
 from ..qt_compat import *
 from ..constants import *
@@ -181,6 +178,7 @@ class MainWindow(QMainWindow):
         self._preview_pool.setMaxThreadCount(2)
         self._io_thread = None
         self._io_busy = False
+        self._finishing_io = False
         self._pending_hotplug_refresh = False
         self._io_cancel = threading.Event()
         self._closing = False
@@ -329,9 +327,9 @@ class MainWindow(QMainWindow):
         self.cmb_theme.currentIndexChanged.connect(self._on_theme_changed)
         header.addWidget(self.cmb_theme)
 
-        btn_refresh = QPushButton("刷新盘符")
-        btn_refresh.clicked.connect(self._refresh_drives)
-        header.addWidget(btn_refresh)
+        self.btn_refresh = QPushButton("刷新盘符")
+        self.btn_refresh.clicked.connect(self._refresh_drives)
+        header.addWidget(self.btn_refresh)
         outer.addLayout(header)
 
         # 主体三栏
@@ -640,7 +638,11 @@ class MainWindow(QMainWindow):
 
     # ---------- 盘符
 
-    def _refresh_drives(self, save_current: bool = True) -> None:
+    def _refresh_drives(self, save_current: bool = True,
+                         only_if_changed: bool = False) -> None:
+        if self._io_busy and not self._finishing_io:
+            self._pending_hotplug_refresh = True
+            return
         old_current = self._current
         keep_identity = old_current.identity if old_current else None
         # clear() 会触发 currentRowChanged(-1)，旧实现会在这里把刚清理的草稿又写回去。
@@ -648,13 +650,21 @@ class MainWindow(QMainWindow):
         if save_current and old_current is not None:
             self._save_crop_state()
 
+        old_signature = self._drives_signature()
+        selected_identities = self._selected_identities()
+
+        try:
+            scanned = win32.scan_drives()
+        except Exception:
+            scanned = []
+
+        if only_if_changed and self._signature_of(scanned) == old_signature:
+            return
+
         self.drive_list.blockSignals(True)
         try:
             self.drive_list.clear()
-            try:
-                self._drives = win32.scan_drives()
-            except Exception:
-                self._drives = []
+            self._drives = scanned
 
             valid_identities = {d.identity for d in self._drives}
             # SessionStore.set_drives 已清理无效草稿；这里保留 valid 集合用于选中恢复。
@@ -689,12 +699,36 @@ class MainWindow(QMainWindow):
             if keep_identity not in valid_identities:
                 self._current = None
             self.drive_list.setCurrentRow(target_row)
+            for idx, d in enumerate(self._drives):
+                if d.identity in selected_identities:
+                    item = self.drive_list.item(idx)
+                    if item is not None:
+                        item.setSelected(True)
         finally:
             self.drive_list.blockSignals(False)
 
         if self._drives:
             self._on_drive_selected(self.drive_list.currentRow())
             self.statusBar().showMessage(f"检测到 {len(self._drives)} 个磁盘")
+
+    def _drives_signature(self) -> tuple:
+        return self._signature_of(self._drives)
+
+    @staticmethod
+    def _signature_of(drives: List[DriveEntry]) -> tuple:
+        return tuple(
+            (d.identity, d.label, d.free, d.total, d.drive_type,
+             drive_has_custom_icon(d.letter, d.root))
+            for d in drives
+        )
+
+    def _selected_identities(self) -> set:
+        identities = set()
+        for item in self.drive_list.selectedItems():
+            row = self.drive_list.row(item)
+            if 0 <= row < len(self._drives):
+                identities.add(self._drives[row].identity)
+        return identities
 
     def _reset_drive_ui(self) -> None:
         """清空所有与当前磁盘相关的 UI，避免拔盘/空列表后残留。"""
@@ -840,6 +874,9 @@ class MainWindow(QMainWindow):
         state["shape"] = self.cropper.shape()
         state["radius"] = self.slider_radius.value() / 100.0
         self.cropper.set_state(state)
+        self.chk_lock.blockSignals(True)
+        self.chk_lock.setChecked(self.cropper.is_locked())
+        self.chk_lock.blockSignals(False)
         shape = self.cropper.shape()
         btn = self._shape_buttons.get(shape)
         if btn is not None:
@@ -966,6 +1003,8 @@ class MainWindow(QMainWindow):
     # ---------- 图片导入
 
     def _pick_image(self) -> None:
+        if self._io_busy:
+            return
         exts = " ".join(f"*{e}" for e in sorted(SUPPORTED_IMAGE_EXT))
         path, _ = QFileDialog.getOpenFileName(
             self, "选择图标源图片", "",
@@ -1015,6 +1054,8 @@ class MainWindow(QMainWindow):
             self._warn("图片无法读取", f"文件可能已损坏或格式不受支持。\n\n{exc}")
 
     def _reset_crop_clicked(self) -> None:
+        if self._io_busy:
+            return
         self.cropper._zoom = 1.0
         self.cropper._reset_crop()
         self.cropper._clamp_crop()
@@ -1306,7 +1347,7 @@ class MainWindow(QMainWindow):
         )
 
     def _cancel_edit(self) -> None:
-        if self._current is None:
+        if self._io_busy or self._current is None:
             return
         self._session.pop_draft(self._current.identity)
         self._show_drive_preview(self._current)
@@ -1407,13 +1448,20 @@ class MainWindow(QMainWindow):
     def _set_io_busy(self, busy: bool) -> None:
         self._io_busy = busy
         for widget in (self.btn_apply, self.btn_export, self.btn_restore,
-                       self.btn_rename, self.edit_label, self.drive_list):
+                       self.btn_rename, self.edit_label, self.drive_list,
+                       self.btn_refresh, self.btn_pick,
+                       self.btn_reset_crop, self.btn_cancel):
             widget.setEnabled(not busy)
         self.btn_elevate.setEnabled(not busy)
         if not busy:
             current = self._current
+            cropping = self.cropper.has_image()
             self.edit_label.setEnabled(current is not None)
             self.btn_rename.setEnabled(current is not None)
+            self.btn_refresh.setEnabled(True)
+            self.btn_pick.setEnabled(True)
+            self.btn_reset_crop.setEnabled(cropping)
+            self.btn_cancel.setEnabled(cropping)
             self.btn_export.setEnabled(True)
             self.btn_restore.setEnabled(True)
             self._update_apply_enabled()
@@ -1450,6 +1498,7 @@ class MainWindow(QMainWindow):
     def _on_io_result(self, result: dict) -> None:
         context = getattr(self, "_io_context", {}) or {}
         mode = result.get("mode")
+        self._finishing_io = True
         try:
             if mode == "apply":
                 self._finish_apply(result, context)
@@ -1460,6 +1509,7 @@ class MainWindow(QMainWindow):
             elif result.get("fatal"):
                 self._warn("后台任务失败", result["fatal"])
         finally:
+            self._finishing_io = False
             self._io_context = None
 
     def _on_io_finished(self) -> None:
@@ -1600,7 +1650,7 @@ class MainWindow(QMainWindow):
             self._pending_hotplug_refresh = True
             return
         self._pending_hotplug_refresh = False
-        self._refresh_drives()
+        self._refresh_drives(only_if_changed=True)
 
     def nativeEvent(self, eventType, message):
         try:
@@ -1769,49 +1819,6 @@ class MainWindow(QMainWindow):
                 return ic.format == "ICO" and bool(ic.ico.sizes())
         except Exception:
             return False
-
-    def _export_png_set_from_ico(self, src: str, folder: str):
-        """把已有 ICO 的每一层导出为 PNG，写进同一个导出文件夹。"""
-        try:
-            os.makedirs(folder, exist_ok=True)
-            with Image.open(src) as ic:
-                sizes = sorted(ic.ico.sizes())
-                for w, h in sizes:
-                    ic.size = (w, h)
-                    frame = ic.convert("RGBA")
-                    frame.save(os.path.join(folder, f"icon_{max(w, h)}.png"))
-            return folder
-        except Exception:
-            logging.exception("export png set from ico failed")
-            return None
-
-    def _export_png_set(self, folder: str):
-        """把当前裁剪效果导出为多尺寸 PNG，写进同一个导出文件夹。"""
-        try:
-            os.makedirs(folder, exist_ok=True)
-            state = self.cropper.get_state()
-            base = None if state is None else render_cropped_pil(
-                state["source_pil"], state["norm_crop"], 512
-            )
-            if base is None:
-                return None
-            shape = self.cropper.shape()
-            radius = self.slider_radius.value() / 100.0
-            stroke_px, stroke_color = self._stroke_params()
-            shadow = self._shadow_params()
-            w, h = base.size
-            for size in (16, 24, 32, 48, 64, 128, 256):
-                if w >= h:
-                    fw, fh = size, max(8, int(round(size * h / w)))
-                else:
-                    fw, fh = max(8, int(round(size * w / h))), size
-                frame = compose_frame(
-                    base, fw, fh, size, shape, radius, stroke_px, stroke_color, shadow
-                )
-                frame.save(os.path.join(folder, f"icon_{size}.png"))
-            return folder
-        except Exception:
-            return None
 
     def _write_registry(self, letter: str, ico_path: str) -> None:
         import winreg

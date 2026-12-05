@@ -16,7 +16,7 @@
 5. **UI 不再同步阻塞**：预览走 `QThreadPool`，写盘/恢复/导出走 `QThread`；主线程负责策略确认、弹窗和最终状态。
 6. **热插拔自动刷新**：`WM_DEVICECHANGE` 经 350ms 防抖触发扫描；I/O 忙碌时延后到任务结束。
 7. **关闭窗口有线程收尾**：`closeEvent` 停止定时器、作废预览 generation、取消 I/O 并等待线程/预览池结束，避免 `QThread: Destroyed while thread is still running`。
-8. **当前测试基线**：`smoke_test.py` 167/167；`regression_test.py` 180/180；pytest 统一入口 2/2。
+8. **当前测试基线**：`smoke_test.py` 167/167；`regression_test.py` 205/205；pytest 统一入口 2/2。
 9. **构建已自动化**：根目录 `python build.py` 做版本/资源检查、测试门禁、PyInstaller 打包、EXE 版本与 SHA-256 验收。
 10. **不可违反的产品红线**：不恢复圆角预设、刷新缓存按钮、批量应用按钮、回滚按钮；拖图到磁盘行只挂图不自动写盘；透明度用 A 通道长条；方向键 1px；多选时图片/裁剪按盘独立，样式全局同步。
 
@@ -52,11 +52,11 @@
 | 版本 | **2.13.0** |
 | 入口 | `src/main.py`，约 90 行，薄入口 + re-export 门面 |
 | 应用包 | `src/driveicon/`，核心与 UI 分层 |
-| 发布 exe | `DriveIconStudio.exe`，**55,101,561 B** |
+| 发布 exe | `DriveIconStudio.exe`，**55,102,223 B** |
 | exe VersionInfo | FileVersion/ProductVersion = **2.13.0** |
-| exe SHA-256 | `99F09B52D0A57F32ED4812565D4D1F8A51AA20100461592C60DCA8A4EF97BC5E` |
+| exe SHA-256 | `22C9FFAB16B01C44E6E49909CA8C21C111A93EE86793C03945BA6C38D00E37E0` |
 | EXE 形态 | PyInstaller `--onefile --windowed --uac-admin`，启动请求管理员权限 |
-| 测试 | smoke 167/167；regression 180/180；pytest 2/2 |
+| 测试 | smoke 167/167；regression 205/205；pytest 2/2 |
 | 构建 | `python build.py`（测试门禁 + 打包 + 产物验收） |
 | 代码管理 | 已初始化 Git；`.gitignore` 忽略构建、测试缓存和 exe |
 | 构建缓存 | `build/`、`dist/`、`.spec`、`.pytest_cache/` 由构建脚本清理 |
@@ -80,16 +80,16 @@ D:\DriveIconStudio\
 │  │  ├─ imaging.py                  324 行   纯 Pillow 图像、蒙版、描边、阴影、7 层 ICO
 │  │  ├─ session.py                  166 行   SessionStore / DriveDraft / DraftStateMap
 │  │  ├─ policy.py                   127 行   DrivePolicy：READONLY / SYSTEM / BOOT_PE / NORMAL
-│  │  ├─ writer.py                   455 行   IconWriter：两阶段写盘、Undo Log、恢复、导出
+│  │  ├─ writer.py                   462 行   IconWriter：两阶段写盘、Undo Log、恢复、导出
 │  │  └─ ui\
 │  │     ├─ __init__.py                2 行
-│  │     ├─ main_window.py          1942 行   UI 编排、异步任务、热插拔、closeEvent
-│  │     ├─ cropper.py               756 行   ImageCropper：归一化裁剪 + 显示投影
+│  │     ├─ main_window.py          1949 行   UI 编排、异步任务、忙碌互斥、热插拔、closeEvent
+│  │     ├─ cropper.py               762 行   ImageCropper：归一化裁剪 + 显示投影
 │  │     ├─ color_picker.py          423 行   ColorSquare / ScreenColorPicker / ColorPickerDialog
 │  │     ├─ theme.py                 360 行   深/浅主题、系统主题检测、QSS
 │  │     └─ widgets.py               232 行   DriveListWidget / DriveRowDelegate / PreviewBox / FlatComboBox
 │  ├─ smoke_test.py                  808 行   167 项无头验收
-│  ├─ regression_test.py            1454 行   180 项回归与第 5 步盲区测试
+│  ├─ regression_test.py            1683 行   205 项回归与第 6 步边角测试
 │  ├─ make_icon.py                   163 行   生成 app.ico（非运行时）
 │  ├─ app.ico                                应用/EXE 图标，必须 add-data
 │  ├─ check.png                              QCheckBox 白色对勾，必须 add-data
@@ -151,7 +151,7 @@ pytest -q
 ```
 
 - `smoke_test.py`：167/167。
-- `regression_test.py`：180/180。
+- `regression_test.py`：205/205。
 - `pytest -q`：2/2；`tests/test_all.py` 用子进程分别运行上述两个脚本并断言退出码和 `0 failed`，因此两套脚本仍可独立运行。
 - `pytest` 不是运行时依赖；当前开发环境安装 pytest 9.2.0。
 - 测试只使用临时目录、假盘符和 stub；**不写真实 C:/F:/HKLM**。
@@ -527,10 +527,10 @@ write_drive(entry, base_pil, style, ...)
 | 文件 | 结果 | 说明 |
 |---|---|---|
 | `src/smoke_test.py` | **167 / 167** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
-| `src/regression_test.py` | **180 / 180** | 回归 + 架构重构 + 第 5 步盲区 |
+| `src/regression_test.py` | **205 / 205** | 回归 + 架构重构 + 第 6 步边角 |
 | `tests/test_all.py` + pytest | **2 / 2** | 子进程串联两套脚本并断言 0 failed |
 
-### 11.2 第 4/5 步新增重点
+### 11.2 第 4/5/6 步新增重点
 
 - `IconWriter` 事务失败补偿：
   - 旧 ICO + 第三方 autorun 字节精确还原；
@@ -555,6 +555,15 @@ write_drive(entry, base_pil, style, ...)
   - 停止定时器、作废 generation；
   - 等待 I/O 与预览池；
   - 无活跃线程、无崩溃。
+
+第 6 步新增重点：
+
+- **忙碌期 UI 互斥**：I/O 期间 `btn_refresh` / `btn_pick` / `btn_reset_crop` / `btn_cancel` 全部禁用；`_refresh_drives()` / `_cancel_edit()` / `_pick_image()` / `_reset_crop_clicked()` 入口守卫；任务结束后按 `cropper.has_image()` 精确恢复。
+- **热插拔多选保护**：`_refresh_drives(only_if_changed=True)` 用 `(identity,label,free,total,type,custom)` 签名比对，无变化直接跳过重建；重建时恢复原多选。
+- **切盘同步 `chk_lock`**：`_restore_crop_state()` 在 `blockSignals` 下同步复选框与画布锁定态。
+- **`IconWriter` 属性边角**：commit 前只清目标自身属性；记录 `ico_hidden` / `inf_hidden`，早期失败不丢 `autorun.inf` 的隐藏+系统属性；移除无用 legacy 备份。
+- **滚轮零变形**：`wheelEvent()` 同步 `_norm_crop.zoom` 后 `_project_norm_to_crop()`，0.4x↔1.0x 往返归一化框不变。
+- **PE 识别补强**：`EFI\BOOT` 纳入引导特征；第三方 autorun 探测传入真实盘符。
 
 ### 11.3 测试安全
 
@@ -600,22 +609,23 @@ write_drive(entry, base_pil, style, ...)
 
 ```text
 DriveIconStudio.exe
-55,101,561 B
+55,102,223 B
 2.13.0
-SHA-256 99F09B52D0A57F32ED4812565D4D1F8A51AA20100461592C60DCA8A4EF97BC5E
+SHA-256 22C9FFAB16B01C44E6E49909CA8C21C111A93EE86793C03945BA6C38D00E37E0
 ```
 
 ### 12.3 源码哈希
 
 ```text
 src/main.py                         22CBA30F25703014A44F0953DAEB5C30FDF2C95A1DB04B993D03E6C00DF84DED
-src/driveicon/ui/main_window.py     C3DC869D07B97F4839A531D56B26DBBF74EE62E08E53CD021ADF9CCECEBABAF8
-src/driveicon/writer.py             D15D74D09E400B98C089FEF55DE2FD1BCDC770D8819DCEE8A815C534CD955B9F
+src/driveicon/ui/main_window.py     47A643347AA54A737966FF5F9AFC97660ABAAEB5E050E10C83B61763416195EC
+src/driveicon/ui/cropper.py         C2070E16626F30B2C2C2991016C897DD6175C8978911B29243DF35858E3CC8D7
+src/driveicon/writer.py            10322B777FDE2A650E05B7B514ADB84734D5A344FE5DB8BF3A9BBBDD10A7FD6E
+src/driveicon/policy.py            78CFA1E69799F5D348A0AD2042538A70FD408FAD2E2FCF3FC5B4A770AD5FC531
 src/driveicon/session.py            31BDF295747C5C2569621D6ABD26BC7C0514625EEC16FA47910FFEABD2DF4F2D
-src/driveicon/policy.py             ED073A6746DAA2A068AE97DA9FBAD1A30C3A3E3D15B3DF4E7B38BB8564DF8775
 src/driveicon/imaging.py            10D3757C460A9DF63DEC843EEC753DAA4321F416B8425092A988E94B59639F88
 src/smoke_test.py                   D9E2D7C13F0854355825CA60168ABE47CB0E7BE192C2D085C9AB02C368A4B53D
-src/regression_test.py              27956E1DEF28F9533CE314AE27795FA7092621D084E67D2B37687ADC1D3E565D
+src/regression_test.py              B78593EB3BE154128CFC6D220943ED39550B00F0A2A5FF31A6AC9458DAD54F26
 build.py                            0499C12050F0251156AFB5D2C13A661F7228708B66A297CEB746C669BB38884E
 tests/test_all.py                   141F3F56CE9AC4976B24CE4134FF70465A9F6DA266E8C5804F6C3AE274D4EA83
 pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18965513F711104155F913
@@ -636,10 +646,13 @@ pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18
 - 没有写入事务 → `IconWriter` staging/commit/undo。
 - 没有热插拔/关闭线程收尾 → `WM_DEVICECHANGE` + `closeEvent`。
 - 没有 pytest/自动构建 → `tests/test_all.py` + `pytest.ini` + `build.py`。
+- 忙碌期可点刷新/取消/选图 → 统一 `_io_busy` 互斥 + 入口守卫。
+- 热插拔反复重建列表打断多选 → 签名比对 + 多选恢复。
+- 滚轮触底撑大归一化框 → `_norm_crop.zoom` 同步 + 重投影。
 
 ### 13.2 保留的真实边界
 
-1. **PE 启发式**：无法 100% 区分 PE 启动盘与小容量 EFI/FAT 数据盘，需要用户看风险标签二次确认。
+1. **PE 启发式**：无法 100% 区分 PE 启动盘与小容量 EFI/FAT 数据盘；已补 `EFI\BOOT` 覆盖大容量通用 UEFI/Ventoy，仍需用户看风险标签二次确认。
 2. **吸管静态截屏**：不是持续实时抓屏，跨屏/DPI 有限。
 3. **注册表补偿**：只记录旧值并尝试恢复；非管理员权限失败按非致命处理。
 4. **关闭等待超时**：15 秒未完成则取消关闭，不强制终止，避免撕裂写盘。

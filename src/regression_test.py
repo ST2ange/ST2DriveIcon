@@ -1389,6 +1389,235 @@ def main():
         check("nativeEvent 非法指针不崩溃", True)
         W.scan_drives = orig_scan
 
+        # ---------- 第 6 步：忙碌期 UI 互斥 ----------
+        lock_root = os.path.join(tmp, "lock_drive") + os.sep
+        os.makedirs(lock_root, exist_ok=True)
+        lock_entry = M.DriveEntry(
+            "L8", lock_root, M.DRIVE_REMOVABLE, "忙碌锁", "NTFS", 1, 1
+        )
+        W.scan_drives = lambda: [lock_entry]
+        win._drives = [lock_entry]
+        win.drive_list.clear()
+        win.drive_list.addItem("L8: 忙碌锁")
+        win.drive_list.setCurrentRow(0)
+        win._current = lock_entry
+        win._load_image(img_path)
+        win._save_crop_state()
+        lock_identity = lock_entry.identity
+        lock_gate = threading.Event()
+        orig_lock_write = win._writer.write_drive
+
+        def blocking_write(*args, **kwargs):
+            lock_gate.wait(3.0)
+            return orig_lock_write(*args, **kwargs)
+
+        win._writer.write_drive = blocking_write
+        M.QMessageBox.information = staticmethod(lambda *a, **k: 0)
+        try:
+            win.chk_registry.setChecked(False)
+            win._apply_icon()
+            check("忙碌期刷新/选图/重置/取消全部禁用",
+                  win._io_busy
+                  and not win.btn_refresh.isEnabled()
+                  and not win.btn_pick.isEnabled()
+                  and not win.btn_reset_crop.isEnabled()
+                  and not win.btn_cancel.isEnabled())
+            hotplug_before = win._pending_hotplug_refresh
+            win._refresh_drives()
+            check("忙碌期刷新盘符被延后",
+                  win._pending_hotplug_refresh and win._current is not None
+                  and win._current.identity == lock_identity,
+                  f"-> pending={win._pending_hotplug_refresh}")
+            win._cancel_edit()
+            check("忙碌期取消编辑不删写入盘草稿",
+                  win._session.get_draft(lock_identity) is not None)
+            win._reset_crop_clicked()
+            check("忙碌期重置裁剪不生效", win.cropper.has_image())
+            win._pick_image()
+            check("忙碌期选图入口被拦截", win.cropper.has_image())
+            lock_gate.set()
+            check("忙碌期任务可正常收尾", win.wait_for_tasks())
+            check("任务结束后刷新/选图恢复可用",
+                  win.btn_refresh.isEnabled() and win.btn_pick.isEnabled())
+            win._load_image(img_path)
+            win._set_io_busy(True)
+            win._set_io_busy(False)
+            check("任务结束后裁剪态按钮恢复",
+                  win.btn_reset_crop.isEnabled() and win.btn_cancel.isEnabled())
+            win._show_drive_preview(lock_entry)
+            win._set_io_busy(True)
+            win._set_io_busy(False)
+            check("预览态解除忙碌后裁剪按钮仍禁用",
+                  not win.btn_reset_crop.isEnabled()
+                  and not win.btn_cancel.isEnabled())
+            win._pending_hotplug_refresh = hotplug_before
+        finally:
+            lock_gate.set()
+            win._writer.write_drive = orig_lock_write
+            win._io_busy = False
+        win._refresh_drives()
+
+        # ---------- 第 6 步：热插拔保留多选 + 无变化跳过重绘 ----------
+        hp_a = M.DriveEntry("M7", os.path.join(tmp, "hp_a") + os.sep,
+                             M.DRIVE_REMOVABLE, "热插A", "NTFS", 1, 1)
+        hp_b = M.DriveEntry("N7", os.path.join(tmp, "hp_b") + os.sep,
+                             M.DRIVE_REMOVABLE, "热插B", "NTFS", 1, 1)
+        os.makedirs(hp_a.root, exist_ok=True)
+        os.makedirs(hp_b.root, exist_ok=True)
+        hp_scan = {"drives": [hp_a, hp_b]}
+        W.scan_drives = lambda: list(hp_scan["drives"])
+        win._drives = [hp_a, hp_b]
+        win.drive_list.clear()
+        win.drive_list.addItem("M7: 热插A")
+        win.drive_list.addItem("N7: 热插B")
+        win.drive_list.setCurrentRow(0)
+        win.drive_list.item(0).setSelected(True)
+        win.drive_list.item(1).setSelected(True)
+        app.processEvents()
+        hp_selected = len(win.drive_list.selectedItems())
+        hp_items_before = [win.drive_list.item(i) for i in range(win.drive_list.count())]
+        win._on_hotplug_refresh()
+        check("热插拔无变化时跳过重建",
+              all(win.drive_list.item(i) is hp_items_before[i]
+                  for i in range(len(hp_items_before))),
+              f"-> items={win.drive_list.count()}")
+        check("热插拔无变化时保留多选",
+              len(win.drive_list.selectedItems()) == hp_selected,
+              f"-> {len(win.drive_list.selectedItems())} / {hp_selected}")
+
+        hp_c = M.DriveEntry("P7", os.path.join(tmp, "hp_c") + os.sep,
+                             M.DRIVE_REMOVABLE, "热插C", "NTFS", 1, 1)
+        os.makedirs(hp_c.root, exist_ok=True)
+        hp_scan["drives"] = [hp_a, hp_b, hp_c]
+        win._on_hotplug_refresh()
+        app.processEvents()
+        selected_now = {win.drive_list.row(i) for i in win.drive_list.selectedItems()}
+        check("热插拔新增盘后重建列表", win.drive_list.count() == 3)
+        check("热插拔新增盘后仍保留原多选",
+              {0, 1}.issubset(selected_now), f"-> {sorted(selected_now)}")
+
+        # ---------- 第 6 步：切盘同步 chk_lock ----------
+        lk_a = M.DriveEntry("U7", os.path.join(tmp, "lk_a") + os.sep,
+                             M.DRIVE_REMOVABLE, "锁定A", "NTFS", 1, 1)
+        lk_b = M.DriveEntry("V7", os.path.join(tmp, "lk_b") + os.sep,
+                             M.DRIVE_REMOVABLE, "解锁B", "NTFS", 1, 1)
+        os.makedirs(lk_a.root, exist_ok=True)
+        os.makedirs(lk_b.root, exist_ok=True)
+        W.scan_drives = lambda: [lk_a, lk_b]
+        win._drives = [lk_a, lk_b]
+        win.drive_list.clear()
+        win.drive_list.addItem("U7: 锁定A")
+        win.drive_list.addItem("V7: 解锁B")
+        win.drive_list.setCurrentRow(0)
+        win._current = lk_a
+        win._load_image(img_path)
+        win.cropper.set_lock_aspect(True)
+        win._save_crop_state()
+        win.drive_list.setCurrentRow(1)
+        win._current = lk_b
+        win._load_image(img_path)
+        win.cropper.set_lock_aspect(False)
+        win._save_crop_state()
+        win.drive_list.setCurrentRow(0)
+        check("切到锁定盘 chk_lock 同步",
+              win.chk_lock.isChecked() == win.cropper.is_locked() == True)
+        win.drive_list.setCurrentRow(1)
+        check("切到解锁盘 chk_lock 同步",
+              win.chk_lock.isChecked() == win.cropper.is_locked() == False)
+        win.drive_list.setCurrentRow(0)
+        check("切回锁定盘 chk_lock 仍同步",
+              win.chk_lock.isChecked() == win.cropper.is_locked() == True)
+
+        # ---------- 第 6 步：writer 早期失败不损 inf 属性 ----------
+        attr_root = os.path.join(tmp, "attr_drive") + os.sep
+        os.makedirs(attr_root, exist_ok=True)
+        attr_entry = M.DriveEntry("W7", attr_root, M.DRIVE_REMOVABLE, "属性盘", "NTFS", 1, 1)
+        attr_inf = os.path.join(attr_root, M.AUTORUN_FILENAME)
+        with open(attr_inf, "w", encoding="utf-16", newline="") as f:
+            f.write("[Autorun]\r\nIcon=third.ico,0\r\n")
+        M.set_hidden_system(attr_inf)
+        attr_before = attrs(attr_inf)
+        w_attr = M.IconWriter()
+
+        def fail_ico_replace(src, dst):
+            raise OSError("mock ico replace failure")
+
+        w_attr._replace_file = fail_ico_replace
+        try:
+            w_attr.write_drive(attr_entry, make_pil((50, 100, 150, 255)),
+                               M.RenderStyle(), write_registry=False, refresh=False)
+        except OSError:
+            pass
+        attr_after = attrs(attr_inf)
+        check("ico 早期失败不损 autorun 隐藏属性",
+              attr_after is not None and bool(attr_after & 0x02)
+              and bool(attr_before & 0x02), f"-> 0x{attr_after:02X}")
+        check("ico 早期失败不损 autorun 系统属性",
+              bool(attr_after & 0x04), f"-> 0x{attr_after:02X}")
+        check("ico 早期失败无临时文件",
+              not glob.glob(os.path.join(attr_root, "*.tmp"))
+              and not glob.glob(os.path.join(attr_root, "*.txn_bak")))
+
+        # ---------- 第 6 步：滚轮 0.4x -> 1.0x 零撑大 ----------
+        win.drive_list.setCurrentRow(0)
+        win._load_image(img_path)
+        app.processEvents()
+        win.cropper._zoom = 1.0
+        win.cropper._reset_crop()
+        win.cropper._clamp_crop()
+        win._update_previews()
+        base_norm = win.cropper._norm_crop
+        base_vals = (base_norm.x, base_norm.y, base_norm.w, base_norm.h)
+        base_pil = win.cropper.cropped_pil(256)
+        center = QPointF(win.cropper.width() / 2, win.cropper.height() / 2)
+
+        def wheel(steps: int) -> None:
+            ev = QWheelEvent(
+                center, center, QPoint(0, 0), QPoint(0, 120 * steps),
+                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                Qt.ScrollPhase.NoScrollPhase, False,
+            )
+            win.cropper.wheelEvent(ev)
+            app.processEvents()
+
+        shrink_steps = 0
+        while win.cropper._zoom > 0.4 + 1e-6 and shrink_steps < 40:
+            wheel(-1)
+            shrink_steps += 1
+        check("滚轮可缩到 0.4x 下限",
+              abs(win.cropper._zoom - 0.4) < 1e-6,
+              f"-> zoom={win.cropper._zoom:.3f}")
+        for _ in range(shrink_steps):
+            wheel(1)
+        grow_steps = 0
+        while win.cropper._zoom < 1.0 - 1e-9 and grow_steps < 40:
+            wheel(1)
+            grow_steps += 1
+        zoom_norm = win.cropper._norm_crop
+        zoom_vals = (zoom_norm.x, zoom_norm.y, zoom_norm.w, zoom_norm.h)
+        drift = max(abs(a - b2) for a, b2 in zip(base_vals, zoom_vals))
+        check("滚轮往返后归一化框零变形", drift < 1e-9,
+              f"-> {base_vals} / {zoom_vals}")
+        check("滚轮缩回后 zoom 已恢复",
+              win.cropper._zoom >= 1.0 - 1e-9,
+              f"-> {win.cropper._zoom}")
+        check("滚轮回放大后裁剪像素一致",
+              win.cropper.cropped_pil(256).tobytes() == base_pil.tobytes())
+
+        # ---------- 第 6 步：policy 识别大容量 EFI\\BOOT ----------
+        efi_root = os.path.join(tmp, "efi_big") + os.sep
+        os.makedirs(os.path.join(efi_root, "EFI", "BOOT"), exist_ok=True)
+        efi_entry = M.DriveEntry(
+            "Z8", efi_root, M.DRIVE_REMOVABLE, "大EFI", "FAT32",
+            8 * 1024 ** 3, 16 * 1024 ** 3,
+        )
+        efi_policy = M.assess_drive_policy(efi_entry, system_drive="C:")
+        check("大容量 EFI\\BOOT 识别为 PE",
+              efi_policy.level == M.RiskLevel.BOOT_PE,
+              f"-> {efi_policy.level} {efi_policy.reasons}")
+        check("大容量 EFI\\BOOT 要求确认",
+              efi_policy.require_confirm and efi_policy.allow_write)
+
         # ---------- 第 5 步：窗口关闭等待后台任务 ----------
         close_root = os.path.join(tmp, "close_drive") + os.sep
         os.makedirs(close_root, exist_ok=True)

@@ -106,7 +106,7 @@ pyinstaller --noconfirm --onefile --windowed ^
 - **新增**：自定义描边取色器，支持 HSV 十字拖动、色相条、A 通道长条、桌面吸管；拖动/吸色时主预览实时变化，取消恢复原色
 - **新增**：裁剪框方向键微调，↑↓←→ 每次 1px，Shift+方向键 10px；到边界自动停住
 - **修复**：勾选描边/阴影后复选框指示器消失；改用显式蓝色对勾样式
-- **测试**：`smoke_test.py` 167 项；`regression_test.py` 180 项；pytest 统一入口 2 项（串联两套脚本）
+- **测试**：`smoke_test.py` 167 项；`regression_test.py` 205 项；pytest 统一入口 2 项（串联两套脚本）
 
 ### v2.12.0
 
@@ -301,7 +301,7 @@ DriveIconStudio/
 │  │  ├─ qt_compat.py      # PySide6 优先 / PyQt6 回退
 │  │  └─ ui/               # MainWindow / 裁剪 / 取色器 / 主题 / 控件
 │  ├─ smoke_test.py        # 无头验收测试，167 项断言
-│  ├─ regression_test.py   # 回归测试，180 项断言
+│  ├─ regression_test.py   # 回归测试，205 项断言
 │  ├─ make_icon.py         # 生成 app.ico
 │  ├─ app.ico              # 应用图标
 │  ├─ check.png            # 复选框对勾

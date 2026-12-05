@@ -45,12 +45,12 @@ def _has_any(root: str, paths: List[str]) -> bool:
     return False
 
 
-def _third_party_autorun(root: str) -> bool:
+def _third_party_autorun(root: str, letter: str = "") -> bool:
     path = os.path.join(root, AUTORUN_FILENAME)
     if not os.path.exists(path):
         return False
     try:
-        content = win32._read_autorun_text("", root)
+        content = win32._read_autorun_text(letter, root)
     except Exception:
         return False
     return bool(content.strip()) and AUTORUN_MARKER not in content
@@ -88,6 +88,7 @@ def assess_drive_policy(entry: DriveEntry,
         "bootmgr",
         "BOOTNXT",
         "EFI\\Microsoft\\Boot",
+        "EFI\\BOOT",
         "Sources\\boot.wim",
         "BOOT\\BCD",
     ]
@@ -102,7 +103,7 @@ def assess_drive_policy(entry: DriveEntry,
             and (fs.startswith("FAT") or fs == "EXFAT")
         )
         if small_fat and (os.path.isdir(os.path.join(root, "EFI"))
-                          or _third_party_autorun(root)):
+                          or _third_party_autorun(root, entry.letter)):
             boot_hit = True
             reasons.append("小容量 FAT/FAT32 盘含 EFI 或第三方 autorun.inf")
     except Exception:

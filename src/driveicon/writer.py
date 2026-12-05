@@ -59,6 +59,13 @@ class IconWriter:
     def _hide(path: str) -> None:
         win32.set_hidden_system(path)
 
+    @staticmethod
+    def _is_hidden(path: str) -> bool:
+        try:
+            return bool(getattr(os.stat(path), "st_file_attributes", 0) & 0x02)
+        except OSError:
+            return False
+
     def _write_registry_default(self, letter: str, ico_path: str) -> None:
         import winreg
 
@@ -141,17 +148,16 @@ class IconWriter:
         tmp_inf = f"{inf_path}.{pid}.tmp"
         ico_bak = f"{ico_path}.{pid}.txn_bak"
         inf_bak = f"{inf_path}.{pid}.txn_bak"
-        legacy_bak = f"{legacy_path}.{pid}.txn_bak"
         third_backup = ""
 
         self.last_undo_log = {}
         undo: Dict[str, object] = {
             "ico_existed": os.path.exists(ico_path),
             "inf_existed": os.path.exists(inf_path),
-            "legacy_existed": os.path.exists(legacy_path),
             "ico_bak": ico_bak,
             "inf_bak": inf_bak,
-            "legacy_bak": legacy_bak,
+            "ico_hidden": self._is_hidden(ico_path),
+            "inf_hidden": self._is_hidden(inf_path),
             "third_party_backup": "",
             "ico_committed": False,
             "inf_committed": False,
@@ -176,7 +182,7 @@ class IconWriter:
                 raise OSError(f"{entry.letter}: 磁盘已更换，请刷新盘符后重试")
 
         try:
-            for p in (tmp_ico, tmp_inf, ico_bak, inf_bak, legacy_bak):
+            for p in (tmp_ico, tmp_inf, ico_bak, inf_bak):
                 self._clear_attrs(p)
                 try:
                     os.remove(p)
@@ -202,9 +208,6 @@ class IconWriter:
             if os.path.exists(inf_path):
                 shutil.copy2(inf_path, inf_bak)
                 self._clear_attrs(inf_bak)
-            if os.path.exists(legacy_path):
-                shutil.copy2(legacy_path, legacy_bak)
-                self._clear_attrs(legacy_bak)
 
             save_multi_size_ico(
                 base_pil, tmp_ico, style.shape, style.radius_percent,
@@ -220,11 +223,12 @@ class IconWriter:
             self._hide(tmp_inf)
 
             # ---------- 阶段 2：commit ----------
-            for p in (ico_path, inf_path):
-                self._clear_attrs(p)
             # 先置位再替换：替换钩子若在落盘后抛错，也能按已提交状态回滚。
+            # 属性按目标单独清理，避免 ico 替换失败时提前丢掉 inf 的隐藏/系统属性。
+            self._clear_attrs(ico_path)
             undo["ico_committed"] = True
             self._replace_file(tmp_ico, ico_path)
+            self._clear_attrs(inf_path)
             undo["inf_committed"] = True
             self._replace_file(tmp_inf, inf_path)
 
@@ -275,7 +279,7 @@ class IconWriter:
             self._undo(entry, undo)
             raise
         finally:
-            for p in (tmp_ico, tmp_inf, ico_bak, inf_bak, legacy_bak):
+            for p in (tmp_ico, tmp_inf, ico_bak, inf_bak):
                 self._clear_attrs(p)
                 try:
                     os.remove(p)
@@ -286,9 +290,8 @@ class IconWriter:
         root = entry.root
         ico_path = os.path.join(root, ICON_FILENAME)
         inf_path = os.path.join(root, AUTORUN_FILENAME)
-        legacy_path = os.path.join(root, LEGACY_ICON_FILENAME)
 
-        def restore(dst: str, existed: bool, bak: str, attr: bool = False) -> None:
+        def restore(dst: str, existed: bool, bak: str, was_hidden: bool) -> None:
             self._clear_attrs(dst)
             if existed and os.path.exists(bak):
                 try:
@@ -300,7 +303,7 @@ class IconWriter:
                     os.remove(dst)
                 except OSError:
                     pass
-            if attr and os.path.exists(dst):
+            if was_hidden and os.path.exists(dst):
                 self._hide(dst)
 
         # 逆序补偿：注册表 → autorun.inf → drive_icon.ico
@@ -310,9 +313,15 @@ class IconWriter:
             except Exception:
                 pass
         if undo.get("inf_committed"):
-            restore(inf_path, bool(undo.get("inf_existed")), str(undo.get("inf_bak")), True)
+            restore(inf_path, bool(undo.get("inf_existed")),
+                    str(undo.get("inf_bak")), bool(undo.get("inf_hidden")))
+        elif undo.get("inf_existed") and undo.get("inf_hidden") \
+                and os.path.exists(inf_path):
+            # ico 替换失败时 inf 还没被动过，但要保证原有隐藏+系统属性仍在。
+            self._hide(inf_path)
         if undo.get("ico_committed"):
-            restore(ico_path, bool(undo.get("ico_existed")), str(undo.get("ico_bak")), True)
+            restore(ico_path, bool(undo.get("ico_existed")),
+                    str(undo.get("ico_bak")), bool(undo.get("ico_hidden")))
         third = str(undo.get("third_party_backup") or "")
         if third and os.path.exists(third):
             self._clear_attrs(third)

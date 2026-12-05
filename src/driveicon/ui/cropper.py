@@ -750,7 +750,13 @@ class ImageCropper(QWidget):
                 r.width() * ratio,
                 r.height() * ratio,
             )
-        self._clamp_crop()
+        if self._norm_crop is not None:
+            # 归一化框是跨缩放真相：只同步 zoom 后重新投影，
+            # 避免缩小到 MIN_CROP 下限时反算把 _norm_crop 永久撑大。
+            self._norm_crop.zoom = new_zoom
+            self._project_norm_to_crop()
+        else:
+            self._clamp_crop()
         self.update()
         self.cropChanged.emit()
         event.accept()
