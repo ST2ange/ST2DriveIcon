@@ -2261,11 +2261,9 @@ class MainWindow(QMainWindow):
             return
         src = None
         if not has_image:
-            for name in (ICON_FILENAME, LEGACY_ICON_FILENAME):
-                candidate = os.path.join(self._current.root, name)
-                if self._valid_ico(candidate):
-                    src = candidate
-                    break
+            candidate = win32.find_drive_icon_file(self._current.root)
+            if candidate and self._valid_ico(candidate):
+                src = candidate
             if src is None:
                 self._warn(
                     "没有可导出的图标",

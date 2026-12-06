@@ -1,8 +1,8 @@
-# DriveIcon Studio · 项目交底 / Architecture Handoff
+﻿# DriveIcon Studio · 项目交底 / Architecture Handoff
 
 > 面向对象：接手架构设计、代码指导或继续开发的 AI / 工程师。
 > 目的：不依赖本机文件，也能快速理解项目目标、当前实现、数据流、约束、风险和可演进方向。
-> 版本：**2.13.0**（2026-12-05）
+> 版本：**2.14.0**（2026-12-06）
 > 当前事实优先级：`src/**` > 本文件 > `README.md` / `BUG_REPORT.md`。历史 BUG 条目可能保留修复前的旧行号和旧测试数，以“当前实现”章节为准。
 
 ---
@@ -16,10 +16,10 @@
 5. **UI 不再同步阻塞**：预览走 `QThreadPool`，写盘/恢复/导出走 `QThread`；主线程负责策略确认、弹窗和最终状态。
 6. **热插拔自动刷新**：`WM_DEVICECHANGE` 经 350ms 防抖触发扫描；I/O 忙碌时延后到任务结束。
 7. **关闭窗口有线程收尾**：`closeEvent` 停止定时器、作废预览 generation、取消 I/O 并等待线程/预览池结束，避免 `QThread: Destroyed while thread is still running`。
-8. **当前测试基线**：`smoke_test.py` 168/168；`regression_test.py` 301/301；pytest 统一入口 2/2。
+8. **当前测试基线**：`smoke_test.py` 170/170；`regression_test.py` 320/320；pytest 统一入口 2/2。
 9. **构建已自动化**：根目录 `python build.py` 做版本/资源检查、测试门禁、PyInstaller 打包、EXE 版本与 SHA-256 验收。
 10. **绿色便携**：预设 / 工程快照 / 设置 INI / 日志全部放在 `DriveIconStudio.exe` 同级目录（`app_storage_dir()`），U 盘换盘符也不影响读取；只有目录不可写才回退 `%LOCALAPPDATA%`。
-11. **第 9 步升级**：预设两行布局、三行分组提示栏、作者署名更新与页脚美化、PSD 式“继续修改”工程快照。
+11. **图标内容指纹命名**：图标文件为 `drive_icon_<8hex>.ico`，内容变化即换名，彻底绕过 Windows 跨电脑图标缓存；旧版 `drive_icon.ico` / `.drive_icon.ico` 完全兼容。
 
 ---
 
@@ -50,14 +50,14 @@
 
 | 项目 | 状态 |
 |---|---|
-| 版本 | **2.13.0** |
+| 版本 | **2.14.0** |
 | 入口 | `src/main.py`，约 97 行，薄入口 + re-export 门面 |
 | 应用包 | `src/driveicon/`，核心与 UI 分层 |
-| 发布 exe | `DriveIconStudio.exe`，**55,162,714 B** |
-| exe VersionInfo | FileVersion/ProductVersion = **2.13.0** |
-| exe SHA-256 | `2B80A04218B3A361ACA07F95D4EDDA7F636D8F41484C53248A8F8453F2F9FD83` |
+| 发布 exe | `DriveIconStudio.exe`，**55,166,154 B** |
+| exe VersionInfo | FileVersion/ProductVersion = **2.14.0** |
+| exe SHA-256 | `60196B8E4D34505D62E0E4CB69E619A5A87C2523052AE2C275C4F971B915A0D2` |
 | EXE 形态 | PyInstaller `--onefile --windowed --uac-admin`，启动请求管理员权限 |
-| 测试 | smoke 168/168；regression 301/301；pytest 2/2 |
+| 测试 | smoke 170/170；regression 320/320；pytest 2/2 |
 | 数据存储 | 便携：`app_storage_dir()`（EXE 同级）；不可写才回退 `%LOCALAPPDATA%\DriveIconStudio` |
 | 构建 | `python build.py`（测试门禁 + 打包 + 产物验收） |
 | 代码管理 | 已初始化 Git；`.gitignore` 忽略构建、测试缓存和 exe |
@@ -76,30 +76,30 @@ D:\DriveIconStudio\
 │  ├─ driveicon\
 │  │  ├─ __init__.py                   3 行
 │  │  ├─ qt_compat.py                 53 行   PySide6 优先 / PyQt6 回退的 Qt 导入层
-│  │  ├─ constants.py                131 行   版本、常量、resource_path、app_storage_dir
+│  │  ├─ constants.py                135 行   版本、常量、resource_path、app_storage_dir
 │  │  ├─ models.py                    84 行   DriveEntry / NormalizedCrop / RenderStyle
-│  │  ├─ win32_api.py                508 行   纯 ctypes Win32、autorun、注册表、Shell、UIPI 拖放
+│  │  ├─ win32_api.py                562 行   纯 ctypes Win32、autorun、注册表、Shell、UIPI 拖放、图标探测
 │  │  ├─ imaging.py                  331 行   纯 Pillow 图像、蒙版、描边、阴影、7 层 ICO、高清直出
 │  │  ├─ session.py                  174 行   SessionStore / DriveDraft / DraftStateMap（含 pan）
 │  │  ├─ policy.py                   131 行   DrivePolicy：READONLY / SYSTEM / BOOT_PE / NORMAL
 │  │  ├─ presets.py                  161 行   风格预设持久化（便携数据目录）
 │  │  ├─ projects.py                 296 行   每盘工程快照（source.png + project.json）
-│  │  ├─ writer.py                   467 行   IconWriter：两阶段写盘、Undo Log、恢复、导出
+│  │  ├─ writer.py                   534 行   IconWriter：指纹命名、两阶段写盘、Undo Log、恢复、导出
 │  │  └─ ui\
 │  │     ├─ __init__.py                2 行
-│  │     ├─ main_window.py          2530 行   UI 编排、异步、预设、工程快照、导出、UIPI、关闭确认
+│  │     ├─ main_window.py          2528 行   UI 编排、异步、预设、工程快照、导出、UIPI、关闭确认
 │  │     ├─ cropper.py               829 行   ImageCropper：归一化裁剪 + pan + Alt 准心缩放
 │  │     ├─ color_picker.py          449 行   ColorSquare / ScreenColorPicker / ColorPickerDialog
 │  │     ├─ dialogs.py               220 行   StyledMessageDialog / StyledInputDialog + 兼容桩桥接
 │  │     ├─ export_dialog.py          97 行   导出自定义目录/文件夹名对话框
 │  │     ├─ theme.py                 394 行   深/浅主题、系统主题检测、QSS（含 CompactBtn/页脚）
 │  │     └─ widgets.py               232 行   DriveListWidget / DriveRowDelegate / PreviewBox / FlatComboBox
-│  ├─ smoke_test.py                  830 行   168 项无头验收
-│  ├─ regression_test.py            2475 行   301 项回归与第 9 步工程快照测试
+│  ├─ smoke_test.py                  835 行   170 项无头验收
+│  ├─ regression_test.py            2603 行   320 项回归与第 10 步指纹测试
 │  ├─ make_icon.py                   163 行   生成 app.ico（非运行时）
 │  ├─ app.ico                                应用/EXE 图标，必须 add-data
 │  ├─ check.png                              QCheckBox 白色对勾，必须 add-data
-│  └─ version_info.txt                       Windows 版本资源，2.13.0
+│  └─ version_info.txt                       Windows 版本资源，2.14.0
 ├─ tests\
 │  └─ test_all.py                     40 行   pytest 适配层：子进程串联 smoke/regression
 ├─ pytest.ini                                testpaths=tests
@@ -156,8 +156,8 @@ python src\regression_test.py
 pytest -q
 ```
 
-- `smoke_test.py`：168/168。
-- `regression_test.py`：301/301。
+- `smoke_test.py`：170/170。
+- `regression_test.py`：320/320。
 - `pytest -q`：2/2；`tests/test_all.py` 用子进程分别运行上述两个脚本并断言退出码和 `0 failed`，因此两套脚本仍可独立运行。
 - `pytest` 不是运行时依赖；当前开发环境安装 pytest 9.2.0。
 - 测试只使用临时目录、假盘符和 stub；**不写真实 C:/F:/HKLM**。
@@ -176,7 +176,7 @@ python build.py
 3. 测试门禁：smoke、regression、pytest；任一失败立即中止。
 4. 执行 PyInstaller：
    `--noconfirm --onefile --windowed --name DriveIconStudio --icon src/app.ico --uac-admin --version-file src/version_info.txt --paths src --add-data "src/app.ico;." --add-data "src/check.png;." --exclude-module tkinter --exclude-module PyQt5 --exclude-module PyQt6 src/main.py`
-5. 确认生成 EXE，校验版本资源 = 2.13.0，复制到项目根目录，输出大小和 SHA-256。
+5. 确认生成 EXE，校验版本资源 = 2.14.0，复制到项目根目录，输出大小和 SHA-256。
 6. 清理 `build/`、`dist/`、`.spec`、`.pytest_cache/`、`__pycache__/`。
 
 `python build.py --skip-tests` 跳过测试门禁，仅用于已单独验证过的发布。
@@ -532,8 +532,8 @@ write_drive(entry, base_pil, style, ...)
 
 | 文件 | 结果 | 说明 |
 |---|---|---|
-| `src/smoke_test.py` | **168 / 168** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
-| `src/regression_test.py` | **301 / 301** | 回归 + 架构重构 + 第 9 步工程快照 |
+| `src/smoke_test.py` | **170 / 170** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
+| `src/regression_test.py` | **320 / 320** | 回归 + 架构重构 + 第 10 步指纹命名 |
 | `tests/test_all.py` + pytest | **2 / 2** | 子进程串联两套脚本并断言 0 failed |
 
 ### 11.2 第 4/5/6/7/8/9 步新增重点
@@ -586,7 +586,7 @@ write_drive(entry, base_pil, style, ...)
 第 8 步真机打磨重点：
 
 - **紧凑预设按钮**：`CompactBtn` QSS（`padding: 5px 10px; min-width: 44px`），保存/删除不截断。
-- **标题去作者 + 头部版本号**：窗口标题 `APP_NAME vX`；header 卡片新增 `#Title` 字体的 `v2.13.0` 标签；页脚作者保留。
+- **标题去作者 + 头部版本号**：窗口标题 `APP_NAME vX`；header 卡片新增 `#Title` 字体的 `v2.14.0` 标签；页脚作者保留。
 - **两行提示栏**：显式 `\n`，1200×720 下每行实测宽度 < 可用宽度，无第三行。
 - **`Alt+滚轮` 真机修复**：Windows Qt 把 Alt+垂直滚轮折成水平角增量（x=±120, y=0），`wheelEvent` 现在回退 `angleDelta().x()` 与 `pixelDelta()`。
 - **主题化弹窗**：`dialogs.py` 提供 `StyledMessageDialog` / `StyledInputDialog`；检测到 `QMessageBox.*` / `QInputDialog.getText` 被打桩时自动走测试桩，真机走主题化 UI。
@@ -603,6 +603,13 @@ write_drive(entry, base_pil, style, ...)
 - **作者署名**：统一为 `ST2ange | 基米奈 大肥鱼`；页脚 `FooterBox` 透明、无右侧色块、高度限制在状态栏内。
 - **`DriveProjectStore`**：`app_storage_dir()/DriveIconStudio_projects/<安全卷键>/`，内含无损 `source.png` 与 `project.json`；优先 identity 精确匹配，失败后按 serial 跨盘符匹配；损坏 JSON/缺图安全返回 None。
 - **继续修改**：应用成功后自动保存本次 job 的原图、norm_crop、zoom、pan 与全部风格参数；预览态显示按钮，恢复后 100% 还原并可继续微调；恢复即写入草稿，受关闭未保存提醒保护。
+
+第 10 步指纹防缓存重点：
+
+- **`find_drive_icon_file(root)`**：优先 autorun 的 `Icon=` 声明（校验相对路径且必须真实存在），其次 `drive_icon_*.ico`（按修改时间倒序），最后 `drive_icon.ico` / `.drive_icon.ico`。
+- **写入事务**：先在盘上生成 `drive_icon_stage.<pid>.tmp`，读取字节算 SHA-256 前 8 位；目标为 `drive_icon_<hash8>.ico`，`autorun.inf` 与注册表都指向该名字。
+- **旧文件清理时机**：提交 ico + autorun + 注册表全部成功后才删除旧指纹/旧版图标；任何中途失败都会删除新指纹文件并还原 autorun，旧图标完整保留。
+- **恢复默认**：清理 `drive_icon_*.ico`、`drive_icon.ico`、`.drive_icon.ico`、`drive_icon_prev.ico` 全部历史命名。
 
 ### 11.3 测试安全
 
@@ -627,9 +634,9 @@ write_drive(entry, base_pil, style, ...)
 
 ### 12.1 版本声明
 
-- `src/driveicon/constants.py __version__ = "2.13.0"`
-- `src/version_info.txt`：`filevers=(2, 13, 0, 0)`、`prodvers=(2, 13, 0, 0)`、`FileVersion/ProductVersion = 2.13.0`
-- README / 窗口标题同步 2.13.0。
+- `src/driveicon/constants.py __version__ = "2.14.0"`
+- `src/version_info.txt`：`filevers=(2, 14, 0, 0)`、`prodvers=(2, 14, 0, 0)`、`FileVersion/ProductVersion = 2.14.0`
+- README / 窗口标题同步 2.14.0。
 - 不擅自升版本，避免破坏既有版本断言。
 
 ### 12.2 发布流水线
@@ -648,30 +655,30 @@ write_drive(entry, base_pil, style, ...)
 
 ```text
 DriveIconStudio.exe
-55,162,714 B
-2.13.0
-SHA-256 2B80A04218B3A361ACA07F95D4EDDA7F636D8F41484C53248A8F8453F2F9FD83
+55,166,154 B
+2.14.0
+SHA-256 60196B8E4D34505D62E0E4CB69E619A5A87C2523052AE2C275C4F971B915A0D2
 ```
 
 ### 12.3 源码哈希
 
 ```text
 src/main.py                         C672FEFE3D4DDD8A2D19529E7D9A9CA96EFF0C7A0834B01ED06411B2FBA44CAC
-src/driveicon/ui/main_window.py     FFB767BAB4FBEDBEB9AE4942797F85745188E137CCE26352549777B5DFCCDE11
+src/driveicon/ui/main_window.py     D98DA3B438FCF538A4694610D7A62276B17C9EA5F307CB1D058E5AFA8AD6756B
 src/driveicon/projects.py           1F420EF03022BF7409F359D4AAE6E173649534F13BBADA5312CCB28866C722A8
 src/driveicon/ui/cropper.py         6526D36490B40AC6719578FA6A67584C8C1DD9C93F87DF8964905C1319527621
 src/driveicon/ui/theme.py           8015E5EAA856BE8BCF2E8F9BBD856B82E8F05440CB9F96BC44BAC3C914E8455D
-src/driveicon/constants.py          2DCEAF2B2ABB6596DD5698AEE424081F3292046BB933B3B88382BD5876BAC1E5
+src/driveicon/constants.py          1CB66956DA78F5023A3162A4B84D725C7EF34936FF1874177F4F7F4243E8ADE9
 src/driveicon/imaging.py            FDD95E097DCA5947816A59DB78DCCB92730ECB36807A5FD2D1B020AAACE80BF7
 src/driveicon/ui/dialogs.py         7040394ABF3C74D4A37150DA0F36B6761AABD36B158CC233FE47BD57BA84405D
 src/driveicon/presets.py            AE761624A19CEFB0D261D5BD7A3753C2F601E80FF198B90D1D68A5AC5BDE3FF4
 src/driveicon/ui/color_picker.py    CE0A74F3BF7070492FD5A01DE89A4292445189C274AA16C38D3062F91F77939F
 src/driveicon/ui/export_dialog.py   7898E3D2409C19634DE7F4937B79C0D8F6FF9BBB405C330EB2936DC23B88313B
-src/driveicon/win32_api.py          0F646980E96CE1AF143583F1F09ED7B55E2531583992A917D229C5084590A6A0
-src/driveicon/writer.py             2F8D50CD5FF790896D92E181350530C2373AB2E63DE3E2E8634A934832D49BBE
+src/driveicon/win32_api.py          08FB9A483BBD49FD73DA44860F80887E1E9387A6A3BE45B2F024101F822FCFDA
+src/driveicon/writer.py             148BD97D772D269146323B2E4E79300628CDFCD376B23BAD2B17C7C95BBC3CCD
 src/driveicon/session.py            37C9E8D9D8EFB0EB4924EE1509E4553A91628F817A92537973F251465FF59C08
-src/smoke_test.py                   7C14907CD56BCA45047CDB368C7F157B50AD07AF63AEB779EBB708D1A3169455
-src/regression_test.py              4241797C894F95D16C481A8DB00CAEE0D4ABAE97210057FA9F66472EEDBB3486
+src/smoke_test.py                   06E95A2D985C147F4BC92BC620E70CFB5198B88C7A313BC546252637F9AA84F5
+src/regression_test.py              6B6F469832AC5E2D2F507614A515179511F3D7B31E8542E66AC8713DE3045A3B
 build.py                            0499C12050F0251156AFB5D2C13A661F7228708B66A297CEB746C669BB38884E
 tests/test_all.py                   141F3F56CE9AC4976B24CE4134FF70465A9F6DA266E8C5804F6C3AE274D4EA83
 pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18965513F711104155F913

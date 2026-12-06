@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """修复后回归测试（offscreen）。"""
 import ctypes
 import glob
@@ -236,8 +236,8 @@ def main():
             except PermissionError:
                 refused = True
             check("只读卷拒绝写入", refused)
-            check("只读卷失败后无 ico", not os.path.exists(
-                os.path.join(ro_root, M.ICON_FILENAME)))
+            check("只读卷失败后无 ico",
+                  M.find_drive_icon_file(ro_root) is None)
         finally:
             W.get_volume_flags = orig_flags
 
@@ -329,14 +329,14 @@ def main():
         win.wait_for_tasks()
         app.processEvents()
         check("PE 应用拒绝时不写 ico",
-              not os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
+              not (M.find_drive_icon_file(boot_root) is not None))
         check("PE 应用拒绝时不写 autorun",
               not os.path.exists(os.path.join(boot_root, M.AUTORUN_FILENAME)))
         check("PE 应用拒绝保留草稿",
               win._session.get_draft(boot_entry.identity) is not None)
         check("PE 应用触发一次高危确认", questions["n"] >= 1)
         check("PE 恢复拒绝时不删已有文件",
-              not os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
+              not (M.find_drive_icon_file(boot_root) is not None))
         questions["answer"] = QMessageBox.StandardButton.No
         win._restore_icon()
         win.wait_for_tasks()
@@ -348,7 +348,7 @@ def main():
         win.wait_for_tasks()
         app.processEvents()
         check("PE 应用确认后写入 ico",
-              os.path.exists(os.path.join(boot_root, M.ICON_FILENAME)))
+              (M.find_drive_icon_file(boot_root) is not None))
         check("PE 应用确认后写入 autorun",
               os.path.exists(os.path.join(boot_root, M.AUTORUN_FILENAME)))
 
@@ -365,7 +365,7 @@ def main():
         app.processEvents()
         check("普通盘应用不弹高危确认", questions["n"] == 0)
         check("普通盘应用直接写入",
-              os.path.exists(os.path.join(norm_root, M.ICON_FILENAME)))
+              (M.find_drive_icon_file(norm_root) is not None))
 
         ro_apply_root = os.path.join(tmp, "policy_ro_apply") + os.sep
         os.makedirs(ro_apply_root, exist_ok=True)
@@ -385,7 +385,7 @@ def main():
             win.wait_for_tasks()
             app.processEvents()
             check("只读盘应用被策略拦截",
-                  not os.path.exists(os.path.join(ro_apply_root, M.ICON_FILENAME)))
+                  not (M.find_drive_icon_file(ro_apply_root) is not None))
             check("只读盘应用无高危弹窗", questions["n"] == 0)
             check("只读盘应用保留草稿",
                   win._session.get_draft(ro_apply.identity) is not None)
@@ -902,13 +902,16 @@ def main():
         check("切主题刷新左栏颜色", dark_text != light_text)
 
         # ---------- 原子写 + 文件锁 ----------
+        # 指纹命名下同名目标只会在内容完全相同时出现，所以锁定后重写同一张图。
         aroot = os.path.join(tmp, "atomic") + os.sep
         os.makedirs(aroot, exist_ok=True)
         ae = M.DriveEntry("A2", aroot, M.DRIVE_REMOVABLE, "原子", "NTFS", 1, 1)
         win.chk_registry.setChecked(False)
-        win._write_icon_to(ae, make_pil(), M.SHAPE_SQUARE, 0.0, 0,
+        locked_pil = make_pil((200, 50, 50, 255))
+        win._write_icon_to(ae, locked_pil, M.SHAPE_SQUARE, 0.0, 0,
                            (255, 255, 255, 255), None)
-        ico = os.path.join(aroot, M.ICON_FILENAME)
+        ico = M.find_drive_icon_file(aroot)
+        check("原子写生成指纹图标", ico is not None)
         before_bytes = open(ico, "rb").read()
         CreateFileW = M.kernel32.CreateFileW
         CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
@@ -918,7 +921,7 @@ def main():
         h = CreateFileW(ico, 0x80000000, 0, None, 3, 0x80, None)
         err = None
         try:
-            win._write_icon_to(ae, make_pil((200, 50, 50, 255)), M.SHAPE_SQUARE, 0.0, 0,
+            win._write_icon_to(ae, locked_pil, M.SHAPE_SQUARE, 0.0, 0,
                                (255, 255, 255, 255), None)
         except Exception as exc:
             err = exc
@@ -947,7 +950,7 @@ def main():
         questions["answer"] = QMessageBox.StandardButton.No
         win._restore_icon()
         check("恢复默认取消时不删文件",
-              os.path.exists(os.path.join(rroot, M.ICON_FILENAME)), "")
+              (M.find_drive_icon_file(rroot) is not None), "")
         questions["answer"] = QMessageBox.StandardButton.Yes
         win._crop_states[re_.identity] = None
         win._restore_icon()
@@ -956,7 +959,10 @@ def main():
         check("恢复默认需要确认", questions["n"] >= 2, f"-> {questions['n']}")
         check("恢复默认清理当前裁剪草稿", re_.identity not in win._crop_states)
         check("恢复默认清理自家 ico",
-              not os.path.exists(os.path.join(rroot, M.ICON_FILENAME)))
+              not glob.glob(os.path.join(rroot, "drive_icon_*.ico"))
+              and not os.path.exists(os.path.join(rroot, M.ICON_FILENAME))
+              and not os.path.exists(os.path.join(rroot, M.LEGACY_ICON_FILENAME)),
+              f"-> {os.listdir(rroot)}")
         restored_inf = os.path.join(rroot, M.AUTORUN_FILENAME)
         check("恢复默认还原第三方 autorun",
               os.path.exists(restored_inf)
@@ -981,7 +987,7 @@ def main():
         win.wait_for_tasks()
         app.processEvents()
         check("恢复默认清理自家 ico",
-              not os.path.exists(os.path.join(rr, M.ICON_FILENAME)))
+              (M.find_drive_icon_file(rr) is None))
 
         # ---------- 注册表：可移动盘不写，固定盘写 ----------
         rem = M.DriveEntry("M2", os.path.join(tmp, "rem") + os.sep, M.DRIVE_REMOVABLE,
@@ -1042,7 +1048,7 @@ def main():
               and win._current is not None and win._current.identity == d2.identity)
         check("拖到行只挂图不自动写盘",
               win.cropper.has_image()
-              and not os.path.exists(os.path.join(d2.root, M.ICON_FILENAME)))
+              and (M.find_drive_icon_file(d2.root) is None))
         win._save_crop_state()
         win.drive_list.setCurrentRow(0)
         win._load_image(img_path)
@@ -1055,14 +1061,16 @@ def main():
         win._apply_icon()
         win.wait_for_tasks()
         app.processEvents()
-        check("多选应用写入 D3", os.path.exists(os.path.join(d1.root, M.ICON_FILENAME)))
-        check("多选应用写入 D4", os.path.exists(os.path.join(d2.root, M.ICON_FILENAME)))
+        d3_ico = M.find_drive_icon_file(d1.root)
+        d4_ico = M.find_drive_icon_file(d2.root)
+        check("多选应用写入 D3", d3_ico is not None)
+        check("多选应用写入 D4", d4_ico is not None)
         check("多选应用只跑一次 ie4uinit", run_calls["n"] == 1, f"-> {run_calls['n']}")
         check("多选应用按盘通知 Shell", refresh_count["n"] == 2, f"-> {refresh_count['n']}")
-        with Image.open(os.path.join(d1.root, M.ICON_FILENAME)) as im:
+        with Image.open(d3_ico) as im:
             im.size = (256, 256)
             c1 = im.convert("RGBA").getpixel((128, 128))
-        with Image.open(os.path.join(d2.root, M.ICON_FILENAME)) as im:
+        with Image.open(d4_ico) as im:
             im.size = (256, 256)
             c2 = im.convert("RGBA").getpixel((128, 128))
         check("多选各盘使用各自图片", c1[2] > c1[0] and c2[0] > c2[2],
@@ -1106,10 +1114,10 @@ def main():
         finally:
             M.QMessageBox.information = info_stub
         check("当前预览态不阻断其他目标盘",
-              os.path.exists(os.path.join(e_img.root, M.ICON_FILENAME)),
+              (M.find_drive_icon_file(e_img.root) is not None),
               f"-> D6/E6")
         check("无图目标盘不产生 ico",
-              not os.path.exists(os.path.join(d_no.root, M.ICON_FILENAME)))
+              (M.find_drive_icon_file(d_no.root) is None))
         check("无图目标盘报告未挂载图片",
               any("没有挂载图片" in m and "D6" in m for m in messages),
               f"-> {messages}")
@@ -1182,7 +1190,7 @@ def main():
               win._current is not None and win._current.identity == drop_b.identity)
         check("QDropEvent 行拖放挂载图片", win.cropper.has_image())
         check("QDropEvent 行拖放不自动写盘",
-              not os.path.exists(os.path.join(drop_b_root, M.ICON_FILENAME)))
+              (M.find_drive_icon_file(drop_b_root) is None))
         check("QDropEvent 有效拖放被接受", drop_valid.isAccepted())
 
         same_current = win._current.identity
@@ -1213,6 +1221,117 @@ def main():
               win._current is not None and win._current.identity == same_current
               and win.cropper.has_image() == same_has_image)
 
+        # ---------- 第 10 步：内容指纹命名防缓存 ----------
+        fp_root = os.path.join(tmp, "fingerprint") + os.sep
+        os.makedirs(fp_root, exist_ok=True)
+        fp_entry = M.DriveEntry("F10", fp_root, M.DRIVE_REMOVABLE, "指纹", "NTFS", 1, 1)
+        fw1 = M.IconWriter()
+        info_a = fw1.write_drive(
+            fp_entry, make_pil((200, 30, 30, 255)),
+            M.RenderStyle(), write_registry=False, refresh=False,
+        )
+        name_a = os.path.basename(info_a.ico_path)
+        info_b = fw1.write_drive(
+            fp_entry, make_pil((30, 200, 30, 255)),
+            M.RenderStyle(), write_registry=False, refresh=False,
+        )
+        name_b = os.path.basename(info_b.ico_path)
+        check("换图后指纹文件名变化", name_a != name_b, f"-> {name_a} / {name_b}")
+        check("指纹文件名为 8 位十六进制",
+              M.ICON_HASH_RE.match(name_a) is not None
+              and M.ICON_HASH_RE.match(name_b) is not None,
+              f"-> {name_a} / {name_b}")
+        autorun_10 = open(
+            os.path.join(fp_root, M.AUTORUN_FILENAME),
+            "r", encoding="utf-16", errors="ignore",
+        ).read()
+        check("autorun 指向最新指纹",
+              f"Icon={name_b},0" in autorun_10, f"-> {autorun_10.strip()!r}")
+        remaining = [
+            n for n in os.listdir(fp_root)
+            if n.lower().endswith(".ico")
+        ]
+        check("盘上只保留最新一个 ico", remaining == [name_b], f"-> {remaining}")
+        check("find_drive_icon_file 返回最新指纹",
+              os.path.basename(M.find_drive_icon_file(fp_root) or "") == name_b)
+
+        # 同盘状态检测 / 预览 / 导出 都能识别指纹文件
+        check("状态检测识别指纹图标",
+              M.custom_icon_status("F10", fp_root)["icon_file"])
+        check("导出识别指纹图标",
+              M.IconWriter().export_folder(
+                  tmp, "fp_export", source_ico=M.find_drive_icon_file(fp_root)
+              )["png_count"] == 7)
+
+        # 指纹写入失败事务：旧图 A 保留，新图 B 清理
+        tx_root = os.path.join(tmp, "fp_tx") + os.sep
+        os.makedirs(tx_root, exist_ok=True)
+        tx10 = M.DriveEntry("T10", tx_root, M.DRIVE_REMOVABLE, "指纹事务", "NTFS", 1, 1)
+        wtx10 = M.IconWriter()
+        info_a2 = wtx10.write_drive(
+            tx10, make_pil((10, 60, 200, 255)),
+            M.RenderStyle(), write_registry=False, refresh=False,
+        )
+        old_name = os.path.basename(info_a2.ico_path)
+        old_bytes = open(info_a2.ico_path, "rb").read()
+        old_inf = open(
+            os.path.join(tx_root, M.AUTORUN_FILENAME), "rb"
+        ).read()
+        real_replace10 = wtx10._replace_file
+
+        def fail_inf_10(src, dst):
+            if os.path.basename(dst).lower() == M.AUTORUN_FILENAME.lower():
+                raise OSError("mock fingerprint autorun failure")
+            return real_replace10(src, dst)
+
+        wtx10._replace_file = fail_inf_10
+        err10 = None
+        try:
+            wtx10.write_drive(
+                tx10, make_pil((220, 180, 20, 255)),
+                M.RenderStyle(), write_registry=False, refresh=False,
+            )
+        except OSError as exc:
+            err10 = exc
+        check("指纹升级失败会抛出", err10 is not None, f"-> {err10}")
+        files_10 = [n for n in os.listdir(tx_root) if n.lower().endswith(".ico")]
+        check("失败后仅保留旧指纹文件", files_10 == [old_name], f"-> {files_10}")
+        check("失败后旧指纹字节不变",
+              open(os.path.join(tx_root, old_name), "rb").read() == old_bytes)
+        check("失败后 autorun 字节不变",
+              open(os.path.join(tx_root, M.AUTORUN_FILENAME), "rb").read() == old_inf)
+        check("失败后无临时文件残留",
+              not glob.glob(os.path.join(tx_root, "*.tmp"))
+              and not glob.glob(os.path.join(tx_root, "*.txn_bak")))
+
+        # 旧版 drive_icon.ico 兼容识别 / 导出 / 恢复
+        old_root = os.path.join(tmp, "legacy_compat") + os.sep
+        os.makedirs(old_root, exist_ok=True)
+        old_file = os.path.join(old_root, M.ICON_FILENAME)
+        M.save_multi_size_ico(make_pil((90, 40, 160, 255)), old_file,
+                              M.SHAPE_SQUARE, 0.0)
+        with open(os.path.join(old_root, M.AUTORUN_FILENAME),
+                  "w", encoding="utf-16", newline="") as f:
+            f.write(f"{M.AUTORUN_MARKER}\r\n[Autorun]\r\nIcon={M.ICON_FILENAME},0\r\n")
+        old_entry = M.DriveEntry("L10", old_root, M.DRIVE_REMOVABLE, "旧版", "NTFS", 1, 1)
+        check("旧版 ico 能被 find_drive_icon_file 找到",
+              os.path.basename(M.find_drive_icon_file(old_root) or "")
+              == M.ICON_FILENAME)
+        check("旧版 ico 状态可识别",
+              M.custom_icon_status("L10", old_root)["icon_file"])
+        check("旧版 ico 预览非空", not M.load_drive_icon(old_entry).isNull())
+        legacy_export = M.IconWriter().export_folder(
+            tmp, "legacy_export", source_ico=M.find_drive_icon_file(old_root)
+        )
+        check("旧版 ico 可导出", os.path.getsize(legacy_export["ico_path"]) > 0)
+        restored_10 = M.IconWriter().restore_drive(
+            old_entry, delete_registry=lambda letter: None, refresh=False,
+        )
+        check("旧版 ico 恢复默认被清理",
+              M.find_drive_icon_file(old_root) is None
+              and not os.path.exists(old_file),
+              f"-> {restored_10['removed']}")
+
         # ---------- 第 4 步：写盘事务失败补偿 ----------
         tx1 = os.path.join(tmp, "tx_existing") + os.sep
         os.makedirs(tx1, exist_ok=True)
@@ -1224,6 +1343,10 @@ def main():
         old_inf_bytes = "[Autorun]\r\nIcon=WEPE.ICO,0\r\n".encode("utf-16")
         with open(os.path.join(tx1, M.AUTORUN_FILENAME), "wb") as f:
             f.write(old_inf_bytes)
+        old_snapshot = {
+            n: open(os.path.join(tx1, n), "rb").read()
+            for n in os.listdir(tx1) if n.lower().endswith((".ico", ".inf"))
+        }
 
         wtx = M.IconWriter()
         real_replace = wtx._replace_file
@@ -1245,6 +1368,11 @@ def main():
               os.path.exists(old_ico) and open(old_ico, "rb").read() == old_ico_bytes)
         check("事务失败还原第三方 autorun",
               open(os.path.join(tx1, M.AUTORUN_FILENAME), "rb").read() == old_inf_bytes)
+        now_files = {
+            n for n in os.listdir(tx1) if n.lower().endswith((".ico", ".inf"))
+        }
+        check("事务失败不新增或删除盘上文件",
+              now_files == set(old_snapshot.keys()), f"-> {sorted(now_files)}")
         check("事务失败清理 .tmp/.txn_bak",
               not glob.glob(os.path.join(tx1, "*.tmp"))
               and not glob.glob(os.path.join(tx1, "*.txn_bak")))
@@ -1269,7 +1397,7 @@ def main():
         except OSError:
             pass
         check("事务失败时新建 ico 被清理",
-              not os.path.exists(os.path.join(tx2, M.ICON_FILENAME)))
+              M.find_drive_icon_file(tx2) is None)
         check("事务失败时新建 autorun 不残留",
               not os.path.exists(os.path.join(tx2, M.AUTORUN_FILENAME)))
         check("事务失败无临时文件残留",
@@ -1325,9 +1453,9 @@ def main():
                   win.btn_export.isEnabled() and win.drive_list.isEnabled()
                   and win._io_thread is None)
             check("异步正常盘写入 ico",
-                  os.path.exists(os.path.join(a_root, M.ICON_FILENAME)))
+                  (M.find_drive_icon_file(a_root) is not None))
             check("异步只读盘未写入",
-                  not os.path.exists(os.path.join(ro_root, M.ICON_FILENAME)))
+                  not (M.find_drive_icon_file(ro_root) is not None))
             check("异步正常盘清理草稿",
                   win._session.get_draft(a_entry.identity) is None)
             check("异步只读盘保留草稿",

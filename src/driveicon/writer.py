@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import glob
+import hashlib
 import os
 import shutil
 import time
@@ -16,7 +17,8 @@ from PIL import Image
 
 from .constants import (
     AUTORUN_FILENAME, AUTORUN_MARKER, BACKUP_ICON_FILENAME,
-    DRIVE_FIXED, ICON_FILENAME, LEGACY_ICON_FILENAME,
+    DRIVE_FIXED, ICON_FILE_PREFIX, ICON_FILENAME, ICON_HASH_RE,
+    LEGACY_ICON_FILENAME,
 )
 from .imaging import render_cropped_pil, save_multi_size_ico
 from .models import DriveEntry, NormalizedCrop, RenderStyle
@@ -35,6 +37,9 @@ class WriteInfo:
     reg_msg: str = ""
     backup_note: str = ""
     third_party_backup: str = ""
+    icon_name: str = ""
+    hash8: str = ""
+    removed_old: List[str] = field(default_factory=list)
 
     def __getitem__(self, key: str):
         return getattr(self, key)
@@ -138,25 +143,26 @@ class IconWriter:
         refresh_shell: Optional[ShellRefresher] = None,
         refresh: bool = True,
     ) -> WriteInfo:
-        """两阶段写入：staging 后提交；失败按 undo_log 逆序恢复文件。"""
+        """两阶段写入：staging 后提交；失败按 undo_log 逆序恢复文件。
+
+        图标文件按内容指纹命名为 drive_icon_<hash8>.ico，避免 Windows
+        按文件名缓存图标，导致换电脑后仍显示旧图。
+        """
         root = entry.root
-        ico_path = os.path.join(root, ICON_FILENAME)
         inf_path = os.path.join(root, AUTORUN_FILENAME)
-        legacy_path = os.path.join(root, LEGACY_ICON_FILENAME)
         pid = os.getpid()
-        tmp_ico = f"{ico_path}.{pid}.tmp"
+        staged_ico = os.path.join(root, f"drive_icon_stage.{pid}.tmp")
         tmp_inf = f"{inf_path}.{pid}.tmp"
-        ico_bak = f"{ico_path}.{pid}.txn_bak"
-        inf_bak = f"{inf_path}.{pid}.txn_bak"
         third_backup = ""
 
         self.last_undo_log = {}
         undo: Dict[str, object] = {
-            "ico_existed": os.path.exists(ico_path),
+            "ico_path": "",
+            "ico_existed": False,
             "inf_existed": os.path.exists(inf_path),
-            "ico_bak": ico_bak,
-            "inf_bak": inf_bak,
-            "ico_hidden": self._is_hidden(ico_path),
+            "ico_bak": "",
+            "inf_bak": f"{inf_path}.{pid}.txn_bak",
+            "ico_hidden": False,
             "inf_hidden": self._is_hidden(inf_path),
             "third_party_backup": "",
             "ico_committed": False,
@@ -182,7 +188,7 @@ class IconWriter:
                 raise OSError(f"{entry.letter}: 磁盘已更换，请刷新盘符后重试")
 
         try:
-            for p in (tmp_ico, tmp_inf, ico_bak, inf_bak):
+            for p in (staged_ico, tmp_inf, str(undo["inf_bak"])):
                 self._clear_attrs(p)
                 try:
                     os.remove(p)
@@ -202,24 +208,36 @@ class IconWriter:
                     except OSError:
                         third_backup = ""
 
+            save_multi_size_ico(
+                base_pil, staged_ico, style.shape, style.radius_percent,
+                style.stroke_px, style.stroke_color, style.shadow,
+            )
+            with open(staged_ico, "rb") as f:
+                hash8 = hashlib.sha256(f.read()).hexdigest()[:8]
+            target_name = f"{ICON_FILE_PREFIX}{hash8}.ico"
+            ico_path = os.path.join(root, target_name)
+            ico_bak = f"{ico_path}.{pid}.txn_bak"
+            undo.update({
+                "ico_path": ico_path,
+                "ico_bak": ico_bak,
+                "ico_existed": os.path.exists(ico_path),
+                "ico_hidden": self._is_hidden(ico_path),
+            })
+
+            if os.path.exists(inf_path):
+                shutil.copy2(inf_path, str(undo["inf_bak"]))
+                self._clear_attrs(str(undo["inf_bak"]))
             if os.path.exists(ico_path):
                 shutil.copy2(ico_path, ico_bak)
                 self._clear_attrs(ico_bak)
-            if os.path.exists(inf_path):
-                shutil.copy2(inf_path, inf_bak)
-                self._clear_attrs(inf_bak)
 
-            save_multi_size_ico(
-                base_pil, tmp_ico, style.shape, style.radius_percent,
-                style.stroke_px, style.stroke_color, style.shadow,
-            )
             label = win32.safe_autorun_label((entry.label or "").strip())
-            content = f"{AUTORUN_MARKER}\r\n[Autorun]\r\nIcon={ICON_FILENAME},0\r\n"
+            content = f"{AUTORUN_MARKER}\r\n[Autorun]\r\nIcon={target_name},0\r\n"
             if label:
                 content += f"Label={label}\r\n"
             with open(tmp_inf, "w", encoding="utf-16", newline="") as f:
                 f.write(content)
-            self._hide(tmp_ico)
+            self._hide(staged_ico)
             self._hide(tmp_inf)
 
             # ---------- 阶段 2：commit ----------
@@ -227,7 +245,7 @@ class IconWriter:
             # 属性按目标单独清理，避免 ico 替换失败时提前丢掉 inf 的隐藏/系统属性。
             self._clear_attrs(ico_path)
             undo["ico_committed"] = True
-            self._replace_file(tmp_ico, ico_path)
+            self._replace_file(staged_ico, ico_path)
             self._clear_attrs(inf_path)
             undo["inf_committed"] = True
             self._replace_file(tmp_inf, inf_path)
@@ -250,15 +268,10 @@ class IconWriter:
             else:
                 reg_msg = "已跳过（未勾选）"
 
-            # 成功后再加最终属性；旧版文件删除
+            # 提交全部成功后才清理旧图标，避免中途失败破坏盘上原配置。
             self._hide(ico_path)
             self._hide(inf_path)
-            if os.path.exists(legacy_path):
-                self._clear_attrs(legacy_path)
-                try:
-                    os.remove(legacy_path)
-                except OSError:
-                    pass
+            removed_old = self._remove_stale_icons(root, ico_path)
             backup_note = (
                 f"\n原有 autorun.inf 已备份为：{os.path.basename(third_backup)}"
                 if third_backup else ""
@@ -268,27 +281,70 @@ class IconWriter:
                     refresh_shell(entry.letter)
                 except Exception:
                     pass
-            return WriteInfo(
+            info = WriteInfo(
                 ico_path=ico_path,
                 inf_path=inf_path,
                 reg_msg=reg_msg,
                 backup_note=backup_note,
                 third_party_backup=third_backup,
             )
+            info.icon_name = target_name
+            info.hash8 = hash8
+            info.removed_old = removed_old
+            return info
         except Exception:
             self._undo(entry, undo)
             raise
         finally:
-            for p in (tmp_ico, tmp_inf, ico_bak, inf_bak):
+            for p in (staged_ico, tmp_inf, str(undo.get("ico_bak") or ""),
+                      str(undo.get("inf_bak") or "")):
+                if not p:
+                    continue
                 self._clear_attrs(p)
                 try:
                     os.remove(p)
                 except OSError:
                     pass
 
+    @staticmethod
+    def _stale_icon_files(root: str, keep: str) -> List[str]:
+        """列出所有需要清理的旧自定义图标（含旧版命名与历史指纹）。"""
+        keep_abs = os.path.abspath(keep) if keep else ""
+        candidates: List[str] = []
+        for pattern in ("drive_icon_*.ico", "drive_icon.ico", ".drive_icon.ico",
+                        BACKUP_ICON_FILENAME):
+            candidates.extend(glob.glob(os.path.join(root, pattern)))
+        result = []
+        for path in candidates:
+            if not os.path.isfile(path):
+                continue
+            name = os.path.basename(path)
+            is_known = (
+                ICON_HASH_RE.match(name) is not None
+                or name in (ICON_FILENAME, LEGACY_ICON_FILENAME,
+                            BACKUP_ICON_FILENAME)
+            )
+            if not is_known:
+                continue
+            if keep_abs and os.path.abspath(path) == keep_abs:
+                continue
+            result.append(path)
+        return result
+
+    def _remove_stale_icons(self, root: str, keep: str) -> List[str]:
+        removed: List[str] = []
+        for path in self._stale_icon_files(root, keep):
+            self._clear_attrs(path)
+            try:
+                os.remove(path)
+                removed.append(os.path.basename(path))
+            except OSError:
+                pass
+        return removed
+
     def _undo(self, entry: DriveEntry, undo: dict) -> None:
         root = entry.root
-        ico_path = os.path.join(root, ICON_FILENAME)
+        ico_path = str(undo.get("ico_path") or "")
         inf_path = os.path.join(root, AUTORUN_FILENAME)
 
         def restore(dst: str, existed: bool, bak: str, was_hidden: bool) -> None:
@@ -306,7 +362,7 @@ class IconWriter:
             if was_hidden and os.path.exists(dst):
                 self._hide(dst)
 
-        # 逆序补偿：注册表 → autorun.inf → drive_icon.ico
+        # 逆序补偿：注册表 → autorun.inf → 本次目标 ico
         if undo.get("registry_written") and undo.get("registry_before") is not None:
             try:
                 self._restore_registry_state(entry.letter, undo.get("registry_before"))
@@ -319,7 +375,8 @@ class IconWriter:
                 and os.path.exists(inf_path):
             # ico 替换失败时 inf 还没被动过，但要保证原有隐藏+系统属性仍在。
             self._hide(inf_path)
-        if undo.get("ico_committed"):
+        if ico_path and undo.get("ico_committed"):
+            # 新指纹文件原不存在 → 删除；同指纹已存在 → 从备份还原。
             restore(ico_path, bool(undo.get("ico_existed")),
                     str(undo.get("ico_bak")), bool(undo.get("ico_hidden")))
         third = str(undo.get("third_party_backup") or "")
@@ -381,6 +438,16 @@ class IconWriter:
                     removed.append(name)
                 except OSError:
                     pass
+
+        for path in glob.glob(os.path.join(root, "drive_icon_*.ico")):
+            if not ICON_HASH_RE.match(os.path.basename(path)):
+                continue
+            self._clear_attrs(path)
+            try:
+                os.remove(path)
+                removed.append(os.path.basename(path))
+            except OSError:
+                pass
 
         if backups and restored_note and "还原失败" not in restored_note:
             for p in backups:

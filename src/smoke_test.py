@@ -252,15 +252,18 @@ def main():
     finally:
         M.QMessageBox.information = orig_info
         M.QMessageBox.warning = orig_warn
-    ico_f = os.path.join(fake_root, M.ICON_FILENAME)
+    ico_f = M.find_drive_icon_file(fake_root)
     inf_f = os.path.join(fake_root, M.AUTORUN_FILENAME)
-    check("图标文件已写入", os.path.exists(ico_f))
+    check("图标文件已写入", bool(ico_f) and os.path.exists(ico_f))
     check("autorun.inf 已写入", os.path.exists(inf_f))
     if os.path.exists(inf_f):
         content = open(inf_f, "r", encoding="utf-16", errors="ignore").read()
         check("含本工具标记", M.AUTORUN_MARKER in content)
-        check("Icon 指向图标", f"Icon={M.ICON_FILENAME}" in content, f"-> {content[:60]!r}")
-    if os.path.exists(ico_f):
+        check("Icon 指向指纹图标",
+              f"Icon={M.ICON_FILE_PREFIX}" in content
+              and os.path.basename(ico_f or "") in content,
+              f"-> {content[:80]!r}")
+    if ico_f and os.path.exists(ico_f):
         attrs = getattr(os.stat(ico_f), "st_file_attributes", 0)
         check("图标文件已隐藏+系统",
               bool(attrs & 0x02) and bool(attrs & 0x04), f"-> attrs=0x{attrs:02X}")
@@ -270,7 +273,9 @@ def main():
     check("状态检测识别为已自定义", M.drive_has_custom_icon("X", fake_root),
           f"-> {M.describe_icon_status('X', fake_root)}")
     check("遗留前导点图标已清理", not os.path.exists(legacy))
-    check("新图标文件名无前导点", M.ICON_FILENAME == "drive_icon.ico", f"-> {M.ICON_FILENAME}")
+    check("图标使用内容指纹命名",
+          M.ICON_HASH_RE.match(os.path.basename(ico_f or "")) is not None,
+          f"-> {os.path.basename(ico_f or '')}")
 
     print("\n[16] 应用图标资源")
     ico_res = M.resource_path("app.ico")
@@ -810,8 +815,8 @@ def main():
     finally:
         M.QMessageBox.information = orig_info
         M.QMessageBox.warning = orig_warn
-    check("多选写入第一个盘", os.path.exists(os.path.join(fake_root, M.ICON_FILENAME)))
-    check("多选写入第二个盘", os.path.exists(os.path.join(fake2, M.ICON_FILENAME)))
+    check("多选写入第一个盘", M.find_drive_icon_file(fake_root) is not None)
+    check("多选写入第二个盘", M.find_drive_icon_file(fake2) is not None)
 
     print("\n[42] 已移除旧功能")
     check("无批量应用/回滚/刷新缓存按钮",

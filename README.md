@@ -1,4 +1,4 @@
-# DriveIcon Studio
+﻿# DriveIcon Studio
 
 **一键盘符图标定制工具** · Windows 桌面应用
 
@@ -109,6 +109,15 @@ pyinstaller --noconfirm --onefile --windowed ^
 ---
 
 ## 更新日志
+
+### v2.14.0
+
+- **修复**：U 盘在另一台电脑换图后，旧电脑命中 Windows 本地图标缓存不刷新。图标文件改为内容指纹命名
+  `drive_icon_<8hex>.ico`，内容一变文件名就变，跨电脑不再命中旧缓存。
+- **新增**：`find_drive_icon_file()` 统一探测盘上当前生效图标（autorun 声明的文件 → 最新指纹 → `drive_icon.ico` → `.drive_icon.ico`）。
+- **兼容**：旧版 `drive_icon.ico` / `.drive_icon.ico` 仍能被识别、预览、导出、替换与恢复默认清理。
+- **事务**：新指纹文件提交后才会清理旧图标；提交中途失败时旧图标与原 `autorun.inf` 完整保留。
+- **测试**：`smoke_test.py` 170 项；`regression_test.py` 320 项；pytest 统一入口 2 项。
 
 ### v2.13.0
 

@@ -1,7 +1,7 @@
 ﻿VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(2, 13, 0, 0),
-    prodvers=(2, 13, 0, 0),
+    filevers=(2, 14, 0, 0),
+    prodvers=(2, 14, 0, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@
           [
             StringStruct('CompanyName', 'ST2ange'),
             StringStruct('FileDescription', 'DriveIcon Studio - 一键盘符图标定制工具'),
-            StringStruct('FileVersion', '2.13.0'),
+            StringStruct('FileVersion', '2.14.0'),
             StringStruct('InternalName', 'DriveIconStudio'),
             StringStruct('LegalCopyright', 'Copyright (c) 2026 ST2ange | 基米奈 大肥鱼'),
             StringStruct('OriginalFilename', 'DriveIconStudio.exe'),
             StringStruct('ProductName', 'DriveIcon Studio'),
-            StringStruct('ProductVersion', '2.13.0')
+            StringStruct('ProductVersion', '2.14.0')
           ]
         )
       ]

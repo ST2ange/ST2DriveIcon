@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Win32 / Shell / 磁盘状态 / autorun / 注册表。"""
 import ctypes
+import glob
 import os
 import re
 import subprocess
@@ -389,20 +390,74 @@ def scan_drives() -> List[DriveEntry]:
     return entries
 
 
+def _autorun_icon_name(content: str) -> str:
+    """从 autorun.inf 文本解析 Icon= 指向的文件名（去掉索引与引号）。"""
+    match = re.search(r"(?im)^\s*icon\s*=\s*(.+)$", content or "")
+    if not match:
+        return ""
+    raw = match.group(1).strip().strip('"').strip("'")
+    if "," in raw:
+        raw = raw.split(",", 1)[0]
+    return raw.strip().strip('"').strip("'")
+
+
+def find_drive_icon_file(root: str) -> Optional[str]:
+    """定位盘上当前生效的自定义图标文件。
+
+    优先级：autorun.inf 的 Icon= 指向 → drive_icon_<hash8>.ico（最新优先）
+    → drive_icon.ico → .drive_icon.ico。
+    """
+    if not root:
+        return None
+    base = root if root.endswith(os.sep) or root.endswith("/") else root + os.sep
+    content = _read_autorun_text("", base)
+    declared = _autorun_icon_name(content)
+    if declared and not os.path.isabs(declared):
+        candidate = os.path.normpath(os.path.join(base, declared))
+        try:
+            inside = os.path.commonpath(
+                [os.path.abspath(candidate), os.path.abspath(base)]
+            ) == os.path.abspath(base)
+        except ValueError:
+            inside = False
+        if inside and os.path.isfile(candidate):
+            return candidate
+
+    try:
+        hashed = sorted(
+            (
+                path for path in glob.glob(os.path.join(base, "drive_icon_*.ico"))
+                if ICON_HASH_RE.match(os.path.basename(path))
+            ),
+            key=os.path.getmtime,
+            reverse=True,
+        )
+    except OSError:
+        hashed = []
+    for path in hashed:
+        if os.path.isfile(path):
+            return path
+
+    for name in (ICON_FILENAME, LEGACY_ICON_FILENAME):
+        candidate = os.path.join(base, name)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def load_drive_icon(entry: "DriveEntry") -> QPixmap:
     """取磁盘当前图标：优先用盘上已有的自定义 ico，其次读取系统 shell 图标。
 
     注意：QPixmap(path) 读取 .ico 只会拿第一层（通常是 16×16），
     必须用 QIcon.pixmap(256) 才会挑选最大的那一层，否则放大后极糊。
     """
-    for name in (ICON_FILENAME, LEGACY_ICON_FILENAME):
-        path = os.path.join(entry.root, name)
-        if os.path.exists(path):
-            icon = QIcon(path)
-            if not icon.isNull():
-                pm = icon.pixmap(256, 256)
-                if not pm.isNull():
-                    return pm
+    path = find_drive_icon_file(entry.root)
+    if path:
+        icon = QIcon(path)
+        if not icon.isNull():
+            pm = icon.pixmap(256, 256)
+            if not pm.isNull():
+                return pm
     try:
         provider = QFileIconProvider()
         icon = provider.icon(QFileInfo(entry.root))
@@ -474,8 +529,7 @@ def custom_icon_status(letter: str, root: Optional[str] = None) -> dict:
     base = root or f"{letter}:\\"
     content = _read_autorun_text(letter, base)
     return {
-        "icon_file": os.path.exists(os.path.join(base, ICON_FILENAME))
-        or os.path.exists(os.path.join(base, LEGACY_ICON_FILENAME)),
+        "icon_file": find_drive_icon_file(base) is not None,
         "our_autorun": AUTORUN_MARKER in content,
         "autorun_icon": re.search(r"(?im)^\s*icon\s*=", content) is not None,
         "registry": registry_icon_path(letter),
