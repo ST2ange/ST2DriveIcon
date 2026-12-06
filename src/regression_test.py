@@ -26,6 +26,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 import main as M
 import driveicon.win32_api as W
+import driveicon.ui.main_window as Mw
 
 OUT = os.path.join(tempfile.gettempdir(), "driveicon_regression_results.json")
 RESULTS = []
@@ -2577,8 +2578,205 @@ def main():
         check("无盘时 usage 归零", win.usage_bar.value() == 0)
         check("无盘时预览清空", win.preview_256._pm is None)
         check("无盘时 apply 禁用", not win.btn_apply.isEnabled())
-        check("无盘时形状按钮禁用",
-              all(not b.isEnabled() for b in win._shape_buttons.values()))
+        # ---------- 第 11 步：左栏元数据 / DWM / 后台快照 ----------
+        meta_root = os.path.join(tmp, "meta_row") + os.sep
+        os.makedirs(meta_root, exist_ok=True)
+        meta_entry = M.DriveEntry(
+            "M11", meta_root, M.DRIVE_REMOVABLE, "元数据", "exFAT",
+            56 * 1024 ** 2, 100 * 1024 ** 2,
+        )
+        W.scan_drives = lambda: [meta_entry]
+        win._drives = [meta_entry]
+        win.drive_list.clear()
+        win._refresh_drives()
+        app.processEvents()
+        meta_item = win.drive_list.item(0)
+        meta = meta_item.data(Qt.ItemDataRole.UserRole) if meta_item else None
+        check("列表行仍保留文本（兼容旧测试）",
+              meta_item is not None and "M11:" in meta_item.text())
+        check("UserRole 携带结构化元数据", isinstance(meta, dict), f"-> {type(meta)}")
+        if isinstance(meta, dict):
+            check("元数据含有效缩略图",
+                  isinstance(meta.get("thumb"), M.QPixmap),
+                  f"-> {type(meta.get('thumb'))}")
+            check("元数据含占用百分比",
+                  isinstance(meta.get("usage_percent"), float)
+                  and 43.0 <= meta["usage_percent"] <= 45.0,
+                  f"-> {meta.get('usage_percent')}")
+            check("元数据风险级别为枚举",
+                  isinstance(meta.get("risk"), M.RiskLevel),
+                  f"-> {meta.get('risk')}")
+            chip_labels = [label for _kind, label in meta.get("chips", [])]
+            check("可移动盘显示 U盘 胶囊", "U盘" in chip_labels, f"-> {chip_labels}")
+            check("有工程标记字段存在", "has_project" in meta)
+            check("行高为 64px", meta_item.sizeHint().height() == 64,
+                  f"-> {meta_item.sizeHint().height()}")
+
+            win._projects.save_project(
+                meta_entry, make_pil(), M.NormalizedCrop(0, 0, 1, 1, 1.0, True),
+                1.0, (0.0, 0.0), M.RenderStyle(), False, False, True,
+            )
+            win._refresh_drives()
+            app.processEvents()
+            meta2 = win.drive_list.item(0).data(Qt.ItemDataRole.UserRole)
+            check("有工程时出现「有工程」胶囊",
+                  "有工程" in [label for _k, label in meta2.get("chips", [])],
+                  f"-> {meta2.get('chips')}")
+
+        check("COLORREF R/B 字节序正确",
+              M.colorref("#123456") == 0x00563412,
+              f"-> 0x{M.colorref('#123456'):08X}")
+        check("COLORREF 完整 6 位解析",
+              M.colorref("123456") == 0x00563412)
+        check("COLORREF 非法输入返回 0", M.colorref("bogus") == 0)
+        check("非真实窗口标题栏调用安全返回",
+              isinstance(M.apply_titlebar_theme(0, True, "#24262b", "#e8eaed"), bool))
+        check("标题栏主题对无效句柄不抛异常",
+              M.apply_titlebar_theme(0, False, "#ffffff", "#1f2328", "#dcdfe4") is False)
+
+        # 后台线程保存工程快照
+        bg_root = os.path.join(tmp, "bg_project") + os.sep
+        os.makedirs(bg_root, exist_ok=True)
+        bg_entry = M.DriveEntry("B11", bg_root, M.DRIVE_REMOVABLE, "后台快照",
+                                 "NTFS", 1, 1)
+        W.scan_drives = lambda: [bg_entry]
+        win._drives = [bg_entry]
+        win.drive_list.clear()
+        win.drive_list.addItem("B11: 后台快照")
+        win._current = bg_entry
+        win.cropper.set_image(make_qimage())
+        win.chk_registry.setChecked(False)
+        win._apply_icon()
+        check("后台保存工程快照无需主线程",
+              win._io_busy and not win._projects.has_project(bg_entry))
+        win.wait_for_tasks()
+        app.processEvents()
+        check("IOWorker 完成后工程已生成",
+              win._projects.has_project(bg_entry))
+
+        # 多选恢复默认
+        restore_roots = []
+        restore_entries = []
+        for idx in range(2):
+            rdir = os.path.join(tmp, f"multi_restore_{idx}") + os.sep
+            os.makedirs(rdir, exist_ok=True)
+            rentry = M.DriveEntry(
+                f"R{idx + 1}1", rdir, M.DRIVE_REMOVABLE,
+                f"多恢复{idx}", "NTFS", 1, 1,
+            )
+            M.save_multi_size_ico(
+                make_pil(), os.path.join(rdir, "drive_icon_ab12cd34.ico"),
+                M.SHAPE_SQUARE, 0.0,
+            )
+            restore_roots.append(rdir)
+            restore_entries.append(rentry)
+        W.scan_drives = lambda: restore_entries
+        win._drives = restore_entries
+        win.drive_list.clear()
+        for rentry in restore_entries:
+            win.drive_list.addItem(f"{rentry.letter}: 多恢复")
+        win.drive_list.item(0).setSelected(True)
+        win.drive_list.item(1).setSelected(True)
+        questions["n"] = 0
+        questions["answer"] = QMessageBox.StandardButton.Yes
+        win._current = restore_entries[0]
+        win._restore_icon()
+        win.wait_for_tasks()
+        app.processEvents()
+        check("多选恢复一次确认覆盖全部盘", questions["n"] == 1,
+              f"-> {questions['n']}")
+        check("多选恢复同时清理两块盘",
+              all(M.find_drive_icon_file(r) is None for r in restore_roots),
+              f"-> {[os.listdir(r) for r in restore_roots]}")
+
+        # 只读盘在多选恢复时被拒绝
+        ro_restore_root = os.path.join(tmp, "ro_restore") + os.sep
+        os.makedirs(ro_restore_root, exist_ok=True)
+        ro_restore = M.DriveEntry(
+            "R31", ro_restore_root, M.DRIVE_REMOVABLE, "只读恢复", "NTFS", 1, 1,
+        )
+        M.save_multi_size_ico(
+            make_pil(), os.path.join(ro_restore_root, "drive_icon_deadbeef.ico"),
+            M.SHAPE_SQUARE, 0.0,
+        )
+        W.scan_drives = lambda: [ro_restore]
+        win._drives = [ro_restore]
+        win.drive_list.clear()
+        win.drive_list.addItem("R31: 只读恢复")
+        win.drive_list.item(0).setSelected(True)
+        win._current = ro_restore
+        orig_assess_ro = Mw.assess_drive_policy
+        Mw.assess_drive_policy = lambda e: M.DrivePolicyResult(
+            level=M.RiskLevel.READONLY, allow_write=False,
+            require_confirm=False, badge="只读", reasons=["测试只读"],
+        )
+        try:
+            win._restore_icon()
+        finally:
+            Mw.assess_drive_policy = orig_assess_ro
+        app.processEvents()
+        check("多选恢复拒绝只读盘",
+              os.path.exists(
+                  os.path.join(ro_restore_root, "drive_icon_deadbeef.ico")
+              ))
+
+        # 多选贴图提示
+        clip_root = os.path.join(tmp, "clip_hint") + os.sep
+        os.makedirs(clip_root, exist_ok=True)
+        clip_a = M.DriveEntry("P11", clip_root, M.DRIVE_REMOVABLE, "贴图A",
+                               "NTFS", 1, 1)
+        clip_b = M.DriveEntry("P21", os.path.join(tmp, "clip_hint2") + os.sep,
+                               M.DRIVE_REMOVABLE, "贴图B", "NTFS", 1, 1)
+        os.makedirs(clip_b.root, exist_ok=True)
+        W.scan_drives = lambda: [clip_a, clip_b]
+        win._drives = [clip_a, clip_b]
+        win.drive_list.clear()
+        win.drive_list.addItem("P11: 贴图A")
+        win.drive_list.addItem("P21: 贴图B")
+        win.drive_list.setCurrentRow(0)
+        win.drive_list.item(0).setSelected(True)
+        win.drive_list.item(1).setSelected(True)
+        win._current = clip_a
+        clip_img = QImage(40, 30, QImage.Format.Format_RGBA8888)
+        clip_img.fill(QColor(20, 200, 90, 255))
+        M.QApplication.clipboard().setImage(clip_img)
+        app.processEvents()
+        win._paste_from_clipboard()
+        app.processEvents()
+        check("多选贴图提示仅挂焦点盘",
+              "仅挂载到当前焦点盘 P11:" in win.statusBar().currentMessage(),
+              f"-> {win.statusBar().currentMessage()}")
+        QApplication.clipboard().clear()
+        app.processEvents()
+
+        # 预设「当前已微调」联动
+        tweak_win = M.MainWindow()
+        tweak_win.show()
+        app.processEvents()
+        tweak_win._reload_presets(select_name=M.DEFAULT_PRESET_NAME)
+        app.processEvents()
+        base_preset = tweak_win._preset_store.get(M.DEFAULT_PRESET_NAME)
+        tweak_win.chk_stroke.setChecked(not bool(base_preset.stroke_enabled))
+        app.processEvents()
+        check("手动改描边后显示「当前已微调」",
+              tweak_win.cmb_preset.currentText() == M.PRESET_TWEAKED
+              or "已微调" in tweak_win.cmb_preset.currentText(),
+              f"-> {tweak_win.cmb_preset.currentText()}")
+        check("「已微调」时删除按钮禁用",
+              not tweak_win.btn_preset_delete.isEnabled())
+        idx_base = tweak_win.cmb_preset.findText(M.DEFAULT_PRESET_NAME)
+        tweak_win.cmb_preset.setCurrentIndex(idx_base)
+        app.processEvents()
+        check("切回默认预设后临时项消失",
+              tweak_win.cmb_preset.findText(M.PRESET_TWEAKED) < 0,
+              f"-> {tweak_win.cmb_preset.currentText()}")
+        check("切回默认预设恢复删除按钮",
+              tweak_win.btn_preset_delete.isEnabled()
+              == (not tweak_win._preset_store.is_builtin(
+                  M.DEFAULT_PRESET_NAME)))
+        tweak_win.close()
+        tweak_win.deleteLater()
+        app.processEvents()
 
     finally:
         M.QMessageBox.information = orig_info

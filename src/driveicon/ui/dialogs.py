@@ -18,6 +18,24 @@ def _stubbed(func, original) -> bool:
     return func is not original
 
 
+def apply_dialog_titlebar(widget) -> None:
+    """让自定义弹窗的 Windows 标题栏跟随主窗口主题。"""
+    try:
+        from .theme import THEME_DARK
+        from .. import win32_api as _win32
+
+        parent = widget.parent()
+        theme = getattr(parent, "theme", None) or THEME_DARK
+        dark = bool(getattr(parent, "dark", True))
+        _win32.apply_titlebar_theme(
+            int(widget.winId()), dark,
+            theme.get("panel", ""), theme.get("text", ""),
+            theme.get("border", ""),
+        )
+    except Exception:
+        pass
+
+
 class StyledMessageDialog(QDialog):
     """信息 / 警告 / 确认三合一主题化对话框。"""
 
@@ -89,6 +107,10 @@ class StyledMessageDialog(QDialog):
         self._marker_kind = kind
         self._apply_marker()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        apply_dialog_titlebar(self)
+
     def _apply_marker(self) -> None:
         colors = {
             self.INFO: ("#1976d2", "rgba(25, 118, 210, 0.14)"),
@@ -153,6 +175,10 @@ class StyledInputDialog(QDialog):
 
         self.edit.setFocus()
         self.edit.selectAll()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        apply_dialog_titlebar(self)
 
     def _accept(self) -> None:
         if not self.edit.text().strip():

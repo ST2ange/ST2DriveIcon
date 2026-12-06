@@ -90,7 +90,10 @@ def main() -> int:
         app.setWindowIcon(icon)
     windows = MainWindow()
     windows.show()
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        logging.shutdown()
 
 
 if __name__ == "__main__":

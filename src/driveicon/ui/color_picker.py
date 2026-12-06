@@ -110,22 +110,64 @@ class ColorSquare(QWidget):
 
 
 class ScreenColorPicker(QWidget):
-    """全屏吸管：鼠标在桌面移动时实时预览颜色，点击确认。"""
+    """全屏吸管：鼠标在桌面移动时实时预览颜色，点击确认。
+
+    多屏时把每块屏幕的截图按逻辑几何拼成虚拟桌面，采样按所在屏幕映射，
+    兼容不同 DPI 缩放（截图是物理像素，几何是逻辑坐标）。
+    """
 
     colorPreviewChanged = Signal(QColor)
     colorSelected = Signal(QColor)
     cancelled = Signal()
 
+    @staticmethod
+    def _collect_screens():
+        try:
+            screens = list(QGuiApplication.screens())
+        except Exception:
+            screens = []
+        target = None
+        if hasattr(QGuiApplication, "screenAt"):
+            try:
+                target = QGuiApplication.screenAt(QCursor.pos())
+            except Exception:
+                target = None
+        if target is None:
+            target = QGuiApplication.primaryScreen()
+        # 测试桩的假屏幕不在真实 screens() 列表中，退化为单屏。
+        if target is not None and target not in screens:
+            return [target]
+        if not screens and target is not None:
+            return [target]
+        return screens
+
     def __init__(self):
         super().__init__(None)
-        screen = None
-        if hasattr(QGuiApplication, "screenAt"):
-            screen = QGuiApplication.screenAt(QCursor.pos())
-        if screen is None:
-            screen = QGuiApplication.primaryScreen()
-        self._screen = screen
-        self._pixmap = screen.grabWindow(0) if screen is not None else QPixmap()
-        self._image = self._pixmap.toImage()
+        self._screens = self._collect_screens()
+        self._screen = self._screens[0] if self._screens else None
+        self._captures = []
+        virtual = QRect()
+        for screen in self._screens:
+            if screen is None:
+                continue
+            geom = QRect(screen.geometry())
+            try:
+                pixmap = screen.grabWindow(0)
+            except Exception:
+                pixmap = QPixmap()
+            if pixmap.isNull():
+                continue
+            self._captures.append((geom, pixmap, pixmap.toImage()))
+            virtual = QRect(geom) if virtual.isNull() else virtual.united(geom)
+        if virtual.isNull():
+            virtual = QRect(0, 0, 1, 1)
+
+        self._virtual_rect = virtual
+        first = self._captures[0] if self._captures else (QRect(), QPixmap(), QImage())
+        self._pixmap = first[1]
+        self._image = first[2]
+        self._pixmap_origin = QPoint(first[0].x(), first[0].y())
+
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
@@ -136,8 +178,7 @@ class ScreenColorPicker(QWidget):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.CrossCursor)
-        if screen is not None:
-            self.setGeometry(screen.geometry())
+        self.setGeometry(virtual)
         self._pos = self.mapFromGlobal(QCursor.pos())
         if not self.rect().contains(self._pos):
             self._pos = self.rect().center()
@@ -145,14 +186,37 @@ class ScreenColorPicker(QWidget):
         self._done = False
         self._sample(self._pos, emit=False)
 
+    def _capture_at(self, global_pos: QPoint):
+        """返回 (几何, 图像, 逻辑局部坐标)；找不到则用首块屏幕。"""
+        for geom, _pixmap, image in self._captures:
+            if geom.contains(global_pos) and not image.isNull():
+                local = QPoint(global_pos.x() - geom.x(), global_pos.y() - geom.y())
+                return geom, image, local
+        if self._captures:
+            geom, _pixmap, image = self._captures[0]
+            local = QPoint(global_pos.x() - geom.x(), global_pos.y() - geom.y())
+            return geom, image, local
+        return QRect(), QImage(), QPoint()
+
     def _sample(self, pos, emit: bool = True) -> None:
-        if self._image.isNull() or self.width() <= 0 or self.height() <= 0:
+        if not self._captures:
             return
-        ix = int(max(0, min(self._image.width() - 1,
-                            pos.x() / max(1, self.width() - 1) * (self._image.width() - 1))))
-        iy = int(max(0, min(self._image.height() - 1,
-                            pos.y() / max(1, self.height() - 1) * (self._image.height() - 1))))
-        self._current = self._image.pixelColor(ix, iy)
+        if self.width() <= 0 or self.height() <= 0:
+            return
+        global_pos = self.mapToGlobal(
+            QPoint(int(pos.x()), int(pos.y()))
+        )
+        geom, image, local = self._capture_at(global_pos)
+        if image.isNull() or geom.width() <= 0 or geom.height() <= 0:
+            return
+        ix = int(max(0, min(image.width() - 1,
+                            local.x() / max(1, geom.width() - 1)
+                            * (image.width() - 1))))
+        iy = int(max(0, min(image.height() - 1,
+                            local.y() / max(1, geom.height() - 1)
+                            * (image.height() - 1))))
+        self._image = image
+        self._current = image.pixelColor(ix, iy)
         if emit:
             self.colorPreviewChanged.emit(QColor(self._current))
 
@@ -231,10 +295,17 @@ class ScreenColorPicker(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if not self._pixmap.isNull():
-            painter.drawPixmap(self.rect(), self._pixmap)
-        else:
+        if not self._captures:
             painter.fillRect(self.rect(), QColor(0, 0, 0))
+        for geom, pixmap, image in self._captures:
+            if pixmap.isNull() or image.isNull():
+                continue
+            target = QRect(
+                geom.x() - self._virtual_rect.x(),
+                geom.y() - self._virtual_rect.y(),
+                geom.width(), geom.height(),
+            )
+            painter.drawPixmap(target, pixmap)
         x, y = self._pos.x(), self._pos.y()
         painter.setPen(QPen(QColor(255, 255, 255, 220), 1))
         painter.drawLine(0, y, self.width(), y)
@@ -274,6 +345,14 @@ class ColorPickerDialog(QDialog):
     """带实时预览、透明度长条和桌面吸管的描边取色器。"""
 
     colorPreviewChanged = Signal(QColor)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            from .dialogs import apply_dialog_titlebar
+            apply_dialog_titlebar(self)
+        except Exception:
+            pass
 
     def __init__(self, color: QColor, parent=None):
         super().__init__(parent)

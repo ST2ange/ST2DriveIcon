@@ -27,6 +27,14 @@ def validate_folder_name(name: str) -> Optional[str]:
 class ExportDialog(QDialog):
     """选择导出目录与文件夹名。"""
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        try:
+            from .dialogs import apply_dialog_titlebar
+            apply_dialog_titlebar(self)
+        except Exception:
+            pass
+
     def __init__(self, parent=None, default_dir: str = "", default_name: str = "driveicon"):
         super().__init__(parent)
         self.setWindowTitle("导出图片文件")

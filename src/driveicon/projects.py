@@ -192,23 +192,22 @@ class DriveProjectStore:
 
     def find_project(self, entry: DriveEntry) -> Optional[str]:
         """优先 identity 精确匹配，其次同 serial（U 盘换盘符仍可找回）。"""
-        for folder in self._candidate_folders(entry):
-            data = self._read_json(folder)
-            if not data:
-                continue
-            source = os.path.join(folder, SOURCE_FILENAME)
-            if not os.path.exists(source):
-                continue
-            if data.get("identity") == entry.identity:
-                return folder
-        for folder in self._candidate_folders(entry):
+        candidates = self._candidate_folders(entry)
+        parsed = []
+        for folder in candidates:
             data = self._read_json(folder)
             if not data:
                 continue
             if not os.path.exists(os.path.join(folder, SOURCE_FILENAME)):
                 continue
-            if entry.serial and data.get("serial") == entry.serial:
+            parsed.append((folder, data))
+        for folder, data in parsed:
+            if data.get("identity") == entry.identity:
                 return folder
+        if entry.serial:
+            for folder, data in parsed:
+                if data.get("serial") == entry.serial:
+                    return folder
         return None
 
     def has_project(self, entry: Optional[DriveEntry]) -> bool:

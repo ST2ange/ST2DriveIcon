@@ -1,4 +1,4 @@
-# -*- coding: utf-8 -*-
+﻿# -*- coding: utf-8 -*-
 """Qt 兼容层：PySide6 优先，PyQt6 回退。"""
 import os
 import sys
@@ -6,7 +6,7 @@ import sys
 try:  # 首选 PySide6
     import PySide6  # noqa: F401
     from PySide6.QtCore import (
-        QFileInfo, QObject, QPointF, QRect, QRunnable,
+        QEvent, QFileInfo, QObject, QPoint, QPointF, QRect, QRunnable,
         QLibraryInfo, QRectF, QSettings, QSize, Qt, QThread, QThreadPool,
         QTimer, QTranslator, QUrl,
         Signal as _Signal,
@@ -30,7 +30,7 @@ try:  # 首选 PySide6
 except ImportError:  # 回退 PyQt6
     import PyQt6  # noqa: F401
     from PyQt6.QtCore import (
-        QFileInfo, QObject, QPointF, QRect, QRunnable,
+        QEvent, QFileInfo, QObject, QPoint, QPointF, QRect, QRunnable,
         QLibraryInfo, QRectF, QSettings, QSize, Qt, QThread, QThreadPool,
         QTimer, QTranslator, QUrl,
         pyqtSignal,

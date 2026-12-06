@@ -58,6 +58,9 @@ class PreviewTask(QRunnable):
             logging.exception("async preview failed")
 
 
+PRESET_TWEAKED = "（当前已微调）"
+
+
 class IOWorker(QThread):
     """后台 I/O Worker：仅做业务/PIL/文件操作，不触碰任何控件。"""
 
@@ -66,7 +69,8 @@ class IOWorker(QThread):
 
     def __init__(self, mode, jobs, writer, cancel_event,
                  registry_writer=None, delete_registry=None,
-                 refresh_shell=None, run_ie4uinit=None, parent=None):
+                 refresh_shell=None, run_ie4uinit=None,
+                 project_store=None, parent=None):
         super().__init__(parent)
         self.mode = mode
         self.jobs = jobs
@@ -77,6 +81,7 @@ class IOWorker(QThread):
         self.delete_registry = delete_registry
         self.refresh_shell = refresh_shell
         self.run_ie4uinit = run_ie4uinit
+        self.project_store = project_store
 
     def run(self):
         try:
@@ -109,6 +114,21 @@ class IOWorker(QThread):
                     registry_writer=self.registry_writer,
                     refresh_shell=None, refresh=False,
                 )
+                if self.project_store is not None:
+                    try:
+                        self.project_store.save_project(
+                            entry,
+                            job["source_pil"],
+                            job["crop"],
+                            job["zoom"],
+                            job["pan"],
+                            job["style"],
+                            job["stroke_enabled"],
+                            job["shadow_enabled"],
+                            job["write_registry"],
+                        )
+                    except Exception:
+                        logging.exception("project snapshot save failed")
                 ok.append((entry, info))
             except Exception as exc:
                 failed.append(f"{entry.letter}: {exc}")
@@ -170,6 +190,8 @@ class MainWindow(QMainWindow):
         self._shadow_sliders: list = []
         self._shadow_widgets: list = []
         self._stroke_widgets: list = []
+        self._preset_syncing = False
+        self._preset_locked_name = ""
 
         self.setWindowTitle(f"{APP_NAME}  v{APP_VERSION}")
         icon = app_icon()
@@ -275,6 +297,7 @@ class MainWindow(QMainWindow):
                     self._uipi_drop_enabled = True
             except Exception:
                 logging.exception("enable_uipi_file_drop failed")
+        self._apply_titlebar_theme()
 
     def _handle_wm_dropfiles(self, hdrop: int) -> None:
         """管理员模式 WM_DROPFILES 路由：磁盘行挂图，其他区域导入当前盘。"""
@@ -420,6 +443,7 @@ class MainWindow(QMainWindow):
         self.drive_list.currentRowChanged.connect(self._on_drive_selected)
         self.drive_list.itemSelectionChanged.connect(self._on_selection_changed)
         self.drive_list.imageDropped.connect(self._on_image_dropped)
+        self.drive_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         left_layout.addWidget(self.drive_list, 1)
 
         sep = QFrame()
@@ -703,6 +727,7 @@ class MainWindow(QMainWindow):
 
         self.chk_registry = QCheckBox("同时写入注册表（仅本地磁盘）")
         self.chk_registry.setChecked(True)
+        self.chk_registry.toggled.connect(self._on_preset_controls_changed)
         right_layout.addWidget(self.chk_registry)
 
         right_layout.addStretch(1)
@@ -791,7 +816,10 @@ class MainWindow(QMainWindow):
                 risk = f" · {policy.badge}" if policy.badge else ""
                 text = f"{d.letter}:  {d.label or '无卷标'}{mark}\n{d.type_text} · {human_size(d.total)}{has_icon}{risk}"
                 item = QListWidgetItem(text)
-                item.setSizeHint(QSize(0, 52))
+                item.setSizeHint(QSize(0, DriveRowDelegate.ROW_HEIGHT))
+                item.setData(
+                    Qt.ItemDataRole.UserRole, self._drive_row_meta(d, policy)
+                )
                 self.drive_list.addItem(item)
 
             target_row = 0
@@ -816,6 +844,50 @@ class MainWindow(QMainWindow):
             self._on_drive_selected(self.drive_list.currentRow())
             self.statusBar().showMessage(f"检测到 {len(self._drives)} 个磁盘")
 
+    def _drive_row_meta(self, d: "DriveEntry", policy) -> dict:
+        """列表行绘制所需的全部数据；缩略图在此一次性取好，paint 中不做 IO。"""
+        thumb = load_drive_icon(d)
+        if thumb.isNull():
+            thumb = QPixmap()
+        else:
+            thumb = thumb.scaled(
+                32, 32,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        has_custom = drive_has_custom_icon(d.letter, d.root)
+        has_project = self._projects.has_project(d)
+        used = d.total - d.free
+        percent = (used / d.total * 100.0) if d.total else 0.0
+
+        chips = [("usb" if d.is_removable else "local",
+                  "U盘" if d.is_removable else "本地")]
+        if has_custom:
+            chips.append(("custom", "已自定义"))
+        if policy.level == RiskLevel.SYSTEM:
+            chips.append(("system", "系统盘"))
+        elif policy.level == RiskLevel.BOOT_PE:
+            chips.append(("pe", "PE/引导"))
+        if policy.level == RiskLevel.READONLY:
+            chips.append(("readonly", "只读"))
+        if has_project:
+            chips.append(("project", "有工程"))
+
+        subtitle = f"{d.fs or '未知'} · {human_size(d.total)}"
+        return {
+            "thumb": thumb,
+            "letter": d.letter,
+            "label": d.label or "无卷标",
+            "title": f"{d.letter}:  {d.label or '无卷标'}",
+            "subtitle": subtitle,
+            "removable": d.is_removable,
+            "custom": has_custom,
+            "risk": policy.level,
+            "usage_percent": percent,
+            "has_project": has_project,
+            "chips": chips,
+        }
+
     def _drives_signature(self) -> tuple:
         return self._signature_of(self._drives)
 
@@ -826,6 +898,13 @@ class MainWindow(QMainWindow):
              drive_has_custom_icon(d.letter, d.root))
             for d in drives
         )
+
+    def selected_drives(self) -> List["DriveEntry"]:
+        """当前多选的全部磁盘（保持列表顺序）。"""
+        rows = sorted(
+            self.drive_list.row(item) for item in self.drive_list.selectedItems()
+        )
+        return [self._drives[row] for row in rows if 0 <= row < len(self._drives)]
 
     def _selected_identities(self) -> set:
         identities = set()
@@ -1260,6 +1339,23 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             self._warn("图片无法读取", f"文件可能已损坏或格式不受支持。\n\n{exc}")
 
+    def _multi_select_hint(self) -> str:
+        """多选时导入图片只挂当前焦点盘，给出明确提示。"""
+        if len(self.selected_drives()) < 2 or self._current is None:
+            return ""
+        return (
+            f"（当前选中 {len(self.selected_drives())} 个磁盘，"
+            f"图片仅挂载到焦点盘 {self._current.letter}:，"
+            "如需其他盘请单独点击或拖到对应磁盘行）"
+        )
+
+    def _notify_import_target(self, name: str) -> None:
+        hint = self._multi_select_hint()
+        if hint and self._current is not None:
+            self.statusBar().showMessage(
+                f"已导入 {name} → 仅挂载到当前焦点盘 {self._current.letter}:{hint}"
+            )
+
     def _apply_loaded_qimage(self, img: QImage, name: str) -> None:
         """把已解码的 QImage 挂到当前裁剪画布，供文件/剪贴板共用。"""
         self.cropper.set_image(img)
@@ -1272,6 +1368,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"已导入 {name} · {img.width()}×{img.height()}"
         )
+        self._notify_import_target(name)
         self._update_previews()
         self._update_apply_enabled()
 
@@ -1371,12 +1468,14 @@ class MainWindow(QMainWindow):
             btn.setChecked(True)
         self._update_radius_enabled()
         self._sync_shape_label()
+        self._on_preset_controls_changed()
 
     def _on_radius_changed(self, value: int) -> None:
         self.lbl_radius.setText(f"圆角 {value}%")
         if self.cropper.shape() == SHAPE_ROUNDED:
             self.cropper.set_shape(SHAPE_ROUNDED, value / 100.0)
             self._sync_shape_label()
+        self._on_preset_controls_changed()
 
     def _update_radius_enabled(self) -> None:
         """统一控制编辑类控件的可用性：预览态（未选图）时全部禁用。"""
@@ -1437,23 +1536,99 @@ class MainWindow(QMainWindow):
         index = self.cmb_preset.findText(select_name) if select_name else 0
         self.cmb_preset.setCurrentIndex(max(0, index))
         self.cmb_preset.blockSignals(False)
+        self._preset_locked_name = self.cmb_preset.currentText()
         name = self.cmb_preset.currentText()
         self.btn_preset_delete.setEnabled(not self._preset_store.is_builtin(name))
         if select_name:
             preset = self._preset_store.get(select_name)
             if preset is not None:
                 self._apply_preset(preset)
+                self._sync_preset_selection()
 
     def _on_preset_selected(self, index: int) -> None:
         if index < 0:
             return
         name = self.cmb_preset.currentText()
+        if name == PRESET_TWEAKED:
+            return
+        self._preset_locked_name = name
+        self._drop_tweaked_item()
         self.btn_preset_delete.setEnabled(not self._preset_store.is_builtin(name))
         preset = self._preset_store.get(name)
         if preset is not None:
             self._apply_preset(preset)
 
+    def _preset_signature(self, preset: StylePreset) -> tuple:
+        color = tuple(int(x) for x in preset.stroke_color)
+        return (
+            preset.shape,
+            round(float(preset.radius_percent), 4),
+            bool(preset.lock_aspect),
+            bool(preset.stroke_enabled),
+            int(preset.stroke_px),
+            color,
+            bool(preset.shadow_enabled),
+            int(preset.shadow_angle) % 360,
+            int(preset.shadow_dist),
+            int(preset.shadow_opacity),
+            int(preset.shadow_blur),
+            bool(preset.write_registry),
+        )
+
+    def _matching_preset(self) -> Optional[str]:
+        current = self._preset_signature(self._current_preset(""))
+        for name in self._preset_store.names():
+            preset = self._preset_store.get(name)
+            if preset is None:
+                continue
+            if self._preset_signature(preset) == current:
+                return name
+        return None
+
+    def _drop_tweaked_item(self) -> None:
+        index = self.cmb_preset.findText(PRESET_TWEAKED)
+        if index < 0:
+            return
+        self.cmb_preset.blockSignals(True)
+        self.cmb_preset.removeItem(index)
+        if self.cmb_preset.count() > 0:
+            name = self._preset_locked_name
+            target = self.cmb_preset.findText(name) if name else -1
+            self.cmb_preset.setCurrentIndex(target if target >= 0 else 0)
+        self.cmb_preset.blockSignals(False)
+
+    def _sync_preset_selection(self) -> None:
+        """参数不再匹配当前预设时，显示只读的「（当前已微调）」。"""
+        if not hasattr(self, "cmb_preset"):
+            return
+        matched = self._matching_preset()
+        if matched is None:
+            index = self.cmb_preset.findText(PRESET_TWEAKED)
+            if index < 0:
+                self.cmb_preset.blockSignals(True)
+                self.cmb_preset.addItem(PRESET_TWEAKED)
+                index = self.cmb_preset.findText(PRESET_TWEAKED)
+                self.cmb_preset.setCurrentIndex(index)
+                self.cmb_preset.blockSignals(False)
+            self.btn_preset_delete.setEnabled(False)
+            return
+        self._drop_tweaked_item()
+        self._preset_locked_name = matched
+        index = self.cmb_preset.findText(matched)
+        if index >= 0 and index != self.cmb_preset.currentIndex():
+            self.cmb_preset.blockSignals(True)
+            self.cmb_preset.setCurrentIndex(index)
+            self.cmb_preset.blockSignals(False)
+        self.btn_preset_delete.setEnabled(not self._preset_store.is_builtin(matched))
+
+    def _on_preset_controls_changed(self) -> None:
+        if getattr(self, "_preset_syncing", False):
+            return
+        self._sync_preset_selection()
+
     def _apply_preset(self, preset: StylePreset) -> None:
+        self._preset_syncing = True
+        self._preset_locked_name = preset.name
         radius = max(0.0, min(0.5, float(preset.radius_percent)))
         self.cropper.set_shape(preset.shape, radius)
         btn = self._shape_buttons.get(preset.shape)
@@ -1501,6 +1676,7 @@ class MainWindow(QMainWindow):
         self._update_previews()
         if hasattr(self, "_update_resume_visibility"):
             self._update_resume_visibility()
+        self._preset_syncing = False
         self.statusBar().showMessage(f"已应用风格预设：{preset.name}")
 
     def _update_resume_visibility(self) -> None:
@@ -1713,7 +1889,10 @@ class MainWindow(QMainWindow):
             delegate.set_secondary_color(
                 QColor(185, 190, 200) if self.dark else QColor(105, 111, 121)
             )
+            delegate.set_dark(self.dark)
+            delegate.set_accent(QColor(self.theme["accent"]))
             self.drive_list.viewport().update()
+        self._apply_titlebar_theme()
         self._update_admin_badge()
         self._update_stroke_button()
         if hasattr(self, "_footer_author"):
@@ -1739,6 +1918,7 @@ class MainWindow(QMainWindow):
         self._update_radius_enabled()
         self._update_previews()
         self._repolish_checkboxes()
+        self._on_preset_controls_changed()
 
     def _pick_stroke_color(self) -> None:
         original = QColor(self._stroke_color)
@@ -1751,6 +1931,7 @@ class MainWindow(QMainWindow):
             self._stroke_color = original
         self._update_stroke_button()
         self._update_previews()
+        self._on_preset_controls_changed()
 
     def _preview_stroke_color(self, color: QColor) -> None:
         """取色器拖动时只更新临时颜色和预览，确定后才正式保留。"""
@@ -1788,11 +1969,13 @@ class MainWindow(QMainWindow):
         self._update_radius_enabled()
         self._update_previews()
         self._repolish_checkboxes()
+        self._on_preset_controls_changed()
 
     def _on_shadow_changed(self, value: int, suffix: str, label) -> None:
         label.setText(f"{value}{suffix}")
         if self.chk_shadow.isChecked():
             self._update_previews()
+        self._on_preset_controls_changed()
 
     def _shadow_params(self):
         if not getattr(self, "chk_shadow", None) or not self.chk_shadow.isChecked():
@@ -1818,6 +2001,7 @@ class MainWindow(QMainWindow):
             "已锁定 1:1：只能拖四角等比缩放" if locked
             else "已解锁：可自由拖动四边调整宽高（输出按裁剪框宽高比生成，不拉伸）"
         )
+        self._on_preset_controls_changed()
 
     def _cancel_edit(self) -> None:
         if self._io_busy or self._current is None:
@@ -1840,6 +2024,32 @@ class MainWindow(QMainWindow):
         except Exception:
             return False
         return bool(serial) and serial == entry.serial
+
+    def _apply_titlebar_theme(self) -> None:
+        """让 Windows 标题栏跟随当前主题（含激活/失焦）。"""
+        if sys.platform != "win32":
+            return
+        try:
+            hwnd = int(self.winId())
+        except Exception:
+            return
+        try:
+            win32.apply_titlebar_theme(
+                hwnd, self.dark,
+                self.theme.get("panel", "#ffffff"),
+                self.theme.get("text", "#1f2328"),
+                self.theme.get("border", ""),
+            )
+        except Exception:
+            pass
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() in (
+            QEvent.Type.ActivationChange,
+            QEvent.Type.PaletteChange,
+        ):
+            self._apply_titlebar_theme()
 
     def _update_admin_badge(self) -> None:
         ok = win32.is_admin()
@@ -1956,6 +2166,7 @@ class MainWindow(QMainWindow):
             delete_registry=self._delete_registry,
             refresh_shell=win32.refresh_shell,
             run_ie4uinit=win32.run_ie4uinit,
+            project_store=self._projects,
             parent=self,
         )
         self._io_context = context
@@ -2031,23 +2242,8 @@ class MainWindow(QMainWindow):
         failed = list(context.get("failed", [])) + list(result.get("failed", []))
         if result.get("fatal"):
             failed.append(result["fatal"])
-        jobs_by_identity = {
-            job["entry"].identity: job for job in context.get("jobs", [])
-        }
+        # 工程快照已在 IOWorker 后台保存，这里只更新主线程状态。
         for entry, _info in ok:
-            job = jobs_by_identity.get(entry.identity)
-            if job is not None:
-                self._projects.save_project(
-                    entry,
-                    job["source_pil"],
-                    job["crop"],
-                    job["zoom"],
-                    job["pan"],
-                    job["style"],
-                    job["stroke_enabled"],
-                    job["shadow_enabled"],
-                    job["write_registry"],
-                )
             self._session.pop_draft(entry.identity)
         self._refresh_drives(save_current=False)
         current_identity = context.get("current_identity")
@@ -2090,31 +2286,55 @@ class MainWindow(QMainWindow):
                 message_info(self, "应用完成", msg)
 
     def _finish_restore(self, result: dict, context: dict) -> None:
-        failed = result.get("failed", [])
+        failed = list(context.get("failed", [])) + list(result.get("failed", []))
+        if result.get("fatal"):
+            failed.append(result["fatal"])
         if not result.get("ok"):
             detail = result.get("fatal") or ("\n".join(failed) if failed else "操作失败")
             self.statusBar().showMessage("恢复完成：0 个成功")
             if not self._closing:
                 message_info(self, "恢复默认图标", detail)
             return
-        d, info = result["ok"][0]
-        self._session.pop_draft(d.identity)
+
+        for d, _info in result["ok"]:
+            self._session.pop_draft(d.identity)
         self._refresh_drives(save_current=False)
-        self._show_drive_preview(d)
-        self.statusBar().showMessage(f"{d.letter}: 已恢复默认图标")
-        msg = (
-            "已清理：\n\n" + "\n".join(f"· {x}" for x in info["removed"])
-            if info["removed"] else "没有需要清理的内容。"
+
+        if len(result["ok"]) == 1 and context.get("single", True):
+            d, info = result["ok"][0]
+            self._show_drive_preview(d)
+            self.statusBar().showMessage(f"{d.letter}: 已恢复默认图标")
+            msg = (
+                "已清理：\n\n" + "\n".join(f"· {x}" for x in info["removed"])
+                if info["removed"] else "没有需要清理的内容。"
+            )
+            if info.get("restored_note"):
+                msg += info["restored_note"]
+            if info.get("reg_denied"):
+                msg += (
+                    "\n\n注意：注册表项未能删除，需要管理员权限。\n"
+                    "请点右侧「以管理员身份重启」后重试。"
+                )
+            if not self._closing:
+                message_info(self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:")
+            return
+
+        ok = result["ok"]
+        letters = "、".join(f"{d.letter}:" for d, _info in ok)
+        self.statusBar().showMessage(
+            f"恢复完成：成功 {len(ok)} 个，失败 {len(failed)} 个"
         )
-        if info.get("restored_note"):
-            msg += info["restored_note"]
-        if info.get("reg_denied"):
+        msg = f"已恢复 {len(ok)} 个磁盘：{letters}"
+        if failed:
+            msg += "\n\n失败/跳过：\n" + "\n".join(f"· {line}" for line in failed)
+        reg_denied = [d.letter for d, info in ok if info.get("reg_denied")]
+        if reg_denied:
             msg += (
-                "\n\n注意：注册表项未能删除，需要管理员权限。\n"
-                "请点右侧「以管理员身份重启」后重试。"
+                "\n\n注册表项未能删除：" + "、".join(f"{x}:" for x in reg_denied)
+                + "\n需要管理员权限，请「以管理员身份重启」后重试。"
             )
         if not self._closing:
-            message_info(self, "已恢复默认图标", msg + f"\n\n盘符：{d.letter}:")
+            message_info(self, "批量恢复完成", msg)
 
     def _finish_export(self, result: dict, context: dict) -> None:
         failed = result.get("failed", [])
@@ -2337,44 +2557,77 @@ class MainWindow(QMainWindow):
     def _restore_icon(self) -> None:
         if self._io_busy:
             return
-        if self._current is None:
+        targets = self.selected_drives() or ([self._current] if self._current else [])
+        if not targets:
             self._warn("未选择磁盘", "请先选择一个磁盘。")
             return
-        d = self._current
-        root = d.root
-        if not os.path.exists(root):
-            self._warn("磁盘不可用", f"{d.letter}: 无法访问。")
-            return
-        if not self._entry_identity_ok(d):
-            self._warn("磁盘已更换", f"{d.letter}: 当前挂载的不是原来那块磁盘，请刷新盘符后重新选择。")
-            self._refresh_drives()
+
+        accepted: List[DriveEntry] = []
+        skipped: List[str] = []
+        risky: List[tuple] = []
+        for d in targets:
+            if not os.path.exists(d.root):
+                skipped.append(f"{d.letter}: 磁盘不可用")
+                continue
+            if not self._entry_identity_ok(d):
+                skipped.append(f"{d.letter}: 磁盘已更换")
+                continue
+            policy = assess_drive_policy(d)
+            if not policy.allow_write:
+                skipped.append(
+                    f"{d.letter}: 只读/写保护，已拒绝（{'；'.join(policy.reasons)}）"
+                )
+                continue
+            accepted.append(d)
+            if policy.require_confirm:
+                risky.append((d, policy))
+
+        if not accepted:
+            self._warn(
+                "恢复默认图标",
+                "没有可恢复的目标磁盘。\n\n" + "\n".join(skipped),
+            )
             return
 
-        policy = assess_drive_policy(d)
-        if not policy.allow_write:
-            self._warn(
-                "只读/写保护磁盘",
-                f"{d.letter}: 不可写入，已拒绝恢复操作。\n\n"
-                + "\n".join(f"· {reason}" for reason in policy.reasons),
-            )
-            return
         risk_note = ""
-        if policy.require_confirm:
-            risk_note = (
-                "\n\n高危磁盘：" + policy.badge + "\n"
-                + "\n".join(f"· {reason}" for reason in policy.reasons)
+        if risky:
+            lines = []
+            for d, policy in risky:
+                lines.append(
+                    f"{d.letter}: {policy.badge}（{'；'.join(policy.reasons)}）"
+                )
+            risk_note = "\n\n高危磁盘：\n" + "\n".join(f"· {line}" for line in lines)
+
+        if len(accepted) == 1:
+            d = accepted[0]
+            prompt = (
+                f"将从 {d.letter}: 删除本工具生成的图标文件、autorun.inf 和注册表配置"
+                "（如有），并还原之前备份的第三方 autorun.inf。"
+                f"{risk_note}\n\n确定继续吗？"
             )
+        else:
+            letters = "、".join(f"{d.letter}:" for d in accepted)
+            prompt = (
+                f"将批量恢复 {len(accepted)} 个磁盘：{letters}\n"
+                "每个盘都会删除本工具生成的图标文件、autorun.inf 和注册表配置"
+                "（如有），并还原之前备份的第三方 autorun.inf。"
+                f"{risk_note}"
+            )
+            if skipped:
+                prompt += "\n\n已跳过：\n" + "\n".join(f"· {s}" for s in skipped)
+            prompt += "\n\n确定继续吗？"
+
         reply = message_question(
-            self, "恢复默认图标",
-            f"将从 {d.letter}: 删除本工具生成的图标文件、autorun.inf 和注册表配置"
-            "（如有），并还原之前备份的第三方 autorun.inf。"
-            f"{risk_note}\n\n确定继续吗？",
-            default_no=True,
+            self, "恢复默认图标", prompt, default_no=True,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        self._start_io_worker("restore", [d], {"entry": d})
+        self._start_io_worker(
+            "restore", accepted,
+            {"entries": accepted, "single": len(accepted) == 1,
+             "failed": skipped},
+        )
 
     def _delete_registry(self, letter: str) -> None:
         import winreg

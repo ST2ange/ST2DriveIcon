@@ -32,18 +32,83 @@ class FlatComboBox(QComboBox):
 
 
 class DriveRowDelegate(QStyledItemDelegate):
-    """磁盘列表行绘制：显式画两行（标题 + 类型/容量/状态），不依赖 delegate 对 \\n 的处理。"""
+    """磁盘列表行绘制：缩略图 + 主副标题 + 彩色胶囊 + 行内占用条。
+
+    绘制所需的数据全部来自 item UserRole 的 meta dict，paint() 内不做磁盘 IO。
+    """
+
+    ROW_HEIGHT = 64
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.line_color = QColor(140, 145, 155, 60)
         self.secondary_color = QColor(150, 155, 165)
+        self.dark = True
+        self.accent = QColor("#4c8dff")
 
     def set_line_color(self, color: QColor) -> None:
         self.line_color = color
 
     def set_secondary_color(self, color: QColor) -> None:
         self.secondary_color = color
+
+    def set_dark(self, dark: bool) -> None:
+        self.dark = bool(dark)
+
+    def set_accent(self, color: QColor) -> None:
+        self.accent = QColor(color)
+
+    # ---------- 胶囊配色
+
+    def _chip_colors(self, kind: str, selected: bool):
+        if selected:
+            return QColor(255, 255, 255, 66), QColor(255, 255, 255, 240)
+        palette = {
+            "usb": (QColor(76, 141, 255, 38), QColor("#4c8dff")),
+            "local": (QColor(140, 145, 155, 34), QColor("#8a9099")),
+            "custom": (QColor(63, 185, 80, 42), QColor("#3fb950")),
+            "system": (QColor(224, 90, 84, 44), QColor("#e05a54")),
+            "pe": (QColor(240, 150, 40, 46), QColor("#f09628")),
+            "readonly": (QColor(120, 126, 136, 46), QColor("#7c828c")),
+            "project": (QColor(120, 110, 240, 44), QColor("#7c6ef0")),
+        }
+        if not self.dark:
+            palette.update({
+                "usb": (QColor(37, 99, 235, 30), QColor("#2563eb")),
+                "local": (QColor(107, 114, 128, 26), QColor("#6b7280")),
+                "custom": (QColor(26, 127, 55, 30), QColor("#1a7f37")),
+                "system": (QColor(209, 55, 47, 32), QColor("#d1372f")),
+                "pe": (QColor(200, 120, 20, 32), QColor("#c87814")),
+                "readonly": (QColor(107, 114, 128, 30), QColor("#6b7280")),
+                "project": (QColor(99, 88, 214, 30), QColor("#6358d6")),
+            })
+        return palette.get(kind, palette["local"])
+
+    def _draw_chip(self, painter, x: int, y: int, height: int, text: str,
+                   kind: str, selected: bool) -> int:
+        bg, fg = self._chip_colors(kind, selected)
+        font = QFont(painter.font())
+        px = font.pixelSize()
+        if px > 0:
+            font.setPixelSize(max(9, px - 3))
+        else:
+            font.setPointSizeF(max(7.0, font.pointSizeF() - 1.5))
+        font.setBold(True)
+        metrics = QFontMetrics(font)
+        width = metrics.horizontalAdvance(text) + 12
+        rect = QRect(x, y, width, height)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(QRectF(rect), height / 2.0, height / 2.0)
+        painter.setFont(font)
+        painter.setPen(fg)
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+        return width
+
+    # ---------- 绘制
 
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
@@ -55,43 +120,149 @@ class DriveRowDelegate(QStyledItemDelegate):
         style.drawControl(QStyle.ControlElement.CE_ItemViewItem, opt, painter, opt.widget)
         painter.restore()
 
-        if text:
-            lines = text.split("\n", 1)
-            selected = bool(option.state & QStyle.StateFlag.State_Selected)
-            body = option.rect.adjusted(10, 4, -10, -2)
-            first_h = max(18, body.height() // 2)
-            main_font = QFont(opt.font)
-            small_font = QFont(opt.font)
-            px = small_font.pixelSize()
-            if px > 0:
-                small_font.setPixelSize(max(9, px - 3))
-            else:
-                small_font.setPointSizeF(max(7.0, small_font.pointSizeF() - 2.0))
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        meta = index.data(Qt.ItemDataRole.UserRole) or {}
+        if not isinstance(meta, dict):
+            meta = {}
 
+        rect = option.rect
+        body = rect.adjusted(10, 5, -10, -5)
+
+        # 缩略图
+        thumb = meta.get("thumb")
+        thumb_size = 32
+        text_left = body.left()
+        if isinstance(thumb, QPixmap) and not thumb.isNull():
             painter.save()
-            painter.setFont(main_font)
-            main_color = option.palette.highlightedText().color() if selected \
-                else option.palette.text().color()
-            painter.setPen(main_color)
-            first = QFontMetrics(main_font).elidedText(
-                lines[0], Qt.TextElideMode.ElideRight, body.width()
-            )
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            target = QRect(body.left(), body.top() + 2, thumb_size, thumb_size)
+            painter.drawPixmap(target, thumb)
+            painter.restore()
+            text_left = body.left() + thumb_size + 9
+
+        content_width = body.right() - text_left + 1
+        main_font = QFont(opt.font)
+        main_font.setBold(True)
+        small_font = QFont(opt.font)
+        px = small_font.pixelSize()
+        if px > 0:
+            small_font.setPixelSize(max(9, px - 3))
+        else:
+            small_font.setPointSizeF(max(7.0, small_font.pointSizeF() - 2.0))
+
+        main_color = option.palette.highlightedText().color() if selected \
+            else option.palette.text().color()
+        chips = meta.get("chips") or []
+
+        # 第一行：标题 + 可移动/本地胶囊
+        title = meta.get("title") or text.split("\n", 1)[0]
+        painter.save()
+        painter.setFont(main_font)
+        painter.setPen(main_color)
+        chip_h = 17
+        chip_gap = 5
+        chip_x = text_left
+        chip_widths = 0
+        for kind, label in chips[:1]:
+            width = QFontMetrics(main_font).horizontalAdvance(label) + 12
+            chip_widths += width + chip_gap
+        title_width = max(40, content_width - chip_widths)
+        painter.drawText(
+            QRect(chip_x, body.top() - 1, title_width, 20),
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            QFontMetrics(main_font).elidedText(
+                title, Qt.TextElideMode.ElideRight, title_width
+            ),
+        )
+        painter.restore()
+
+        chip_x = text_left + max(
+            0, min(title_width,
+                   QFontMetrics(main_font).horizontalAdvance(title) + 8)
+        )
+        for kind, label in chips[:1]:
+            chip_x += self._draw_chip(
+                painter, chip_x, body.top(), chip_h, label, kind, selected
+            ) + chip_gap
+
+        # 第二行：副标题 + 状态胶囊
+        row2_y = body.top() + 23
+        subtitle = meta.get("subtitle") or (
+            text.split("\n", 1)[1] if "\n" in text else ""
+        )
+        status_chips = chips[1:]
+        used = 0
+        widths = []
+        for kind, label in status_chips:
+            w = QFontMetrics(small_font).horizontalAdvance(label) + 12
+            widths.append(w)
+            used += w + chip_gap
+        sub_width = max(40, content_width - used)
+        painter.save()
+        painter.setFont(small_font)
+        painter.setPen(
+            QColor(255, 255, 255, 210) if selected else self.secondary_color
+        )
+        if subtitle:
             painter.drawText(
-                QRect(body.left(), body.top(), body.width(), first_h),
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, first,
+                QRect(text_left, row2_y, sub_width, 18),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                QFontMetrics(small_font).elidedText(
+                    subtitle, Qt.TextElideMode.ElideRight, sub_width
+                ),
             )
-            if len(lines) > 1:
-                painter.setFont(small_font)
-                second_color = QColor(255, 255, 255, 210) if selected else self.secondary_color
-                painter.setPen(second_color)
-                painter.drawText(
-                    QRect(body.left(), body.top() + first_h - 2, body.width(),
-                          max(16, body.height() - first_h + 2)),
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lines[1],
+        painter.restore()
+
+        cx = text_left + max(
+            0, min(sub_width,
+                   QFontMetrics(small_font).horizontalAdvance(subtitle or "") + 8)
+        )
+        for (kind, label), w in zip(status_chips, widths):
+            if cx + w > body.right() + 1:
+                break
+            cx += self._draw_chip(
+                painter, cx, row2_y, chip_h, label, kind, selected
+            ) + chip_gap
+
+        # 行底占用条
+        percent = meta.get("usage_percent")
+        if isinstance(percent, (int, float)):
+            bar_y = rect.bottom() - 9
+            bar = QRect(body.left(), bar_y, body.width() - 42, 3)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            track = QColor(255, 255, 255, 46) if selected else QColor(
+                self.line_color
+            )
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(track)
+            painter.drawRoundedRect(QRectF(bar), 1.5, 1.5)
+            if percent >= 95:
+                fill = QColor("#e05a54")
+            elif percent >= 85:
+                fill = QColor("#f09628")
+            else:
+                fill = QColor(255, 255, 255, 200) if selected else self.accent
+            width = int(round(bar.width() * max(0.0, min(1.0, percent / 100.0))))
+            if width > 0:
+                painter.setBrush(fill)
+                painter.drawRoundedRect(
+                    QRectF(bar.left(), bar.top(), width, bar.height()), 1.5, 1.5
                 )
+            painter.setPen(
+                QColor(255, 255, 255, 210) if selected else self.secondary_color
+            )
+            font = QFont(small_font)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.drawText(
+                QRect(bar.right() + 6, bar_y - 8, 40, 18),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                f"{percent:.0f}%",
+            )
             painter.restore()
 
-        if option.state & QStyle.StateFlag.State_Selected:
+        if selected:
             return
         model = index.model()
         if model is not None and index.row() >= model.rowCount() - 1:
@@ -100,7 +271,6 @@ class DriveRowDelegate(QStyledItemDelegate):
         pen = QPen(self.line_color)
         pen.setWidth(1)
         painter.setPen(pen)
-        rect = option.rect
         y = rect.bottom() - 1
         painter.drawLine(rect.left() + 10, y, rect.right() - 10, y)
         painter.restore()

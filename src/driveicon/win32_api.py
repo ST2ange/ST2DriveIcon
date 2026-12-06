@@ -60,6 +60,22 @@ shell32.SHChangeNotify.argtypes = [
 ]
 shell32.SHChangeNotify.restype = None
 
+# DWM 标题栏主题接管：Windows 11 才会生效，旧系统安全忽略。
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY = 19
+DWMWA_BORDER_COLOR = 34
+DWMWA_CAPTION_COLOR = 35
+DWMWA_TEXT_COLOR = 36
+
+try:
+    dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+    dwmapi.DwmSetWindowAttribute.argtypes = [
+        wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+except Exception:
+    dwmapi = None
+
 # UIPI（管理员模式）文件拖放：撤销 Qt 的 OLE DropTarget，改用 WM_DROPFILES。
 ole32.RevokeDragDrop.argtypes = [wintypes.HWND]
 ole32.RevokeDragDrop.restype = ctypes.c_long
@@ -79,6 +95,55 @@ user32.ChangeWindowMessageFilterEx.argtypes = [
     wintypes.HWND, wintypes.UINT, wintypes.DWORD, ctypes.c_void_p,
 ]
 user32.ChangeWindowMessageFilterEx.restype = wintypes.BOOL
+
+
+def colorref(hex_color: str) -> int:
+    """#RRGGBB → Win32 COLORREF（0x00BBGGRR）。R/B 必须交换。"""
+    text = (hex_color or "").strip().lstrip("#")
+    if len(text) == 8:          # #AARRGGBB → 丢掉 alpha
+        text = text[2:]
+    if len(text) != 6:
+        return 0
+    try:
+        r = int(text[0:2], 16)
+        g = int(text[2:4], 16)
+        b = int(text[4:6], 16)
+    except ValueError:
+        return 0
+    return (b << 16) | (g << 8) | r
+
+
+def apply_titlebar_theme(hwnd: int, dark: bool,
+                         caption_hex: str, text_hex: str,
+                         border_hex: str = "") -> bool:
+    """让 Windows 标题栏跟随软件主题（含激活/失焦状态）。"""
+    if not hwnd or dwmapi is None:
+        return False
+    hwnd_val = wintypes.HWND(int(hwnd))
+    ok = True
+
+    def _set(attribute: int, value: int) -> bool:
+        try:
+            data = ctypes.c_int(int(value))
+            result = dwmapi.DwmSetWindowAttribute(
+                hwnd_val, attribute, ctypes.byref(data), ctypes.sizeof(data)
+            )
+            return result == 0
+        except Exception:
+            return False
+
+    if not _set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1 if dark else 0):
+        _set(DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY, 1 if dark else 0)
+    caption = colorref(caption_hex)
+    text = colorref(text_hex)
+    border = colorref(border_hex) if border_hex else 0
+    if not _set(DWMWA_CAPTION_COLOR, caption):
+        ok = False
+    if not _set(DWMWA_TEXT_COLOR, text):
+        ok = False
+    if border_hex:
+        _set(DWMWA_BORDER_COLOR, border)
+    return ok
 
 
 def is_admin() -> bool:

@@ -1,5 +1,5 @@
 ﻿【ST2 の 磁盘个性化定制Tool · 使用说明】
-版本 2.14.0　作者：ST2ange | 基米奈 大肥鱼
+版本 2.15.0　作者：ST2ange | 基米奈 大肥鱼
 
 ■ 分发形态
   只需要一个 DriveIconStudio.exe，双击即用，会弹 UAC（写注册表/改卷标需要管理员）。
@@ -53,18 +53,27 @@
   名称写在磁盘内部，换电脑、删软件都还在；改名会同步 autorun.inf 的 Label
 
 ■ 图标存在哪
-    drive_icon.ico + autorun.inf 写在目标盘根目录（隐藏+系统）
+    drive_icon_<8位内容指纹>.ico + autorun.inf 写在目标盘根目录（隐藏+系统）
+    图标内容一变文件名就变，换电脑不会再命中旧的 Windows 图标缓存
     本地磁盘额外写 HKLM\...\DriveIcons\<盘符>\DefaultIcon
-    U 盘只写 autorun（不再写注册表，避免换盘后残留）
+    U 盘只写 autorun（不写注册表，避免换盘后残留）
+    旧版 drive_icon.ico / .drive_icon.ico 仍可识别、预览、导出和恢复清理
+
+■ 左栏磁盘卡片
+    每行显示磁盘缩略图、卷标、U盘/本地、已自定义/系统盘/PE/引导/只读/有工程
+    行底是空间占用条：< 85% 蓝色，85%~95% 橙色，≥ 95% 红色
+    点「继续修改」可恢复上次应用前的原图与全部参数，继续微调
 
 ■ 正常现象
   - 双击后等 3-8 秒出窗口
   - 切盘再切回，未保存的裁剪会保留，每块盘有自己的图片/裁剪
   - 预览态下「应用」「形状」是灰的；「导出图片文件」可用
-  - 「恢复默认图标」会先确认，并清理旧备份；如果盘上原有第三方 autorun.inf，会还原它
+  - 「恢复默认图标」会先确认，可多选一次恢复多块盘；如果盘上原有第三方 autorun.inf，会还原它
   - 导出会创建 driveicon_<盘符> 文件夹，里面是 icon.ico + 七张 PNG
+  - 多选时按 Ctrl+V 或整窗拖图只挂到当前焦点盘，状态栏会提示
+  - 改过形状/描边/阴影后，预设下拉框会显示「（当前已微调）」
 
 ■ 源代码
   src\main.py（薄入口）　src\driveicon\（分层模块）　src\make_icon.py
-  src\smoke_test.py（168 项）　src\regression_test.py（301 项）
+  src\smoke_test.py（170 项）　src\regression_test.py（343 项）
   测试/构建：pytest、build.py
