@@ -26,6 +26,8 @@ desktop.ini
 
 # 本地测试产物
 *.log
+*.tmp
+*.txn_bak
 
 # 便携运行期数据（若在仓库目录直接运行 EXE）
 DriveIconStudio.ini

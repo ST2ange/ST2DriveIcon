@@ -53,9 +53,9 @@
 | 版本 | **2.15.1** |
 | 入口 | `src/main.py`，约 97 行，薄入口 + re-export 门面 |
 | 应用包 | `src/driveicon/`，核心与 UI 分层 |
-| 发布 exe | `DriveIconStudio.exe`，**55,181,943 B** |
+| 发布 exe | `DriveIconStudio.exe`，**55,181,511 B** |
 | exe VersionInfo | FileVersion/ProductVersion = **2.15.1** |
-| exe SHA-256 | `B985FDBBCDEA1132F8F9942C2AD838151209192A9867730360735C3720A116CA` |
+| exe SHA-256 | `B85485B4FB2FC456B59154B17D5F3EAFFD6BA9B4EF79933132773F51A47787B3` |
 | EXE 形态 | PyInstaller `--onefile --windowed --uac-admin`，启动请求管理员权限 |
 | 测试 | smoke 172/172；regression 357/357；pytest 2/2 |
 | 数据存储 | 便携：`app_storage_dir()`（EXE 同级）；不可写才回退 `%LOCALAPPDATA%\DriveIconStudio` |
@@ -679,9 +679,9 @@ write_drive(entry, base_pil, style, ...)
 
 ```text
 DriveIconStudio.exe
-55,181,943 B
+55,181,511 B
 2.15.1
-SHA-256 B985FDBBCDEA1132F8F9942C2AD838151209192A9867730360735C3720A116CA
+SHA-256 B85485B4FB2FC456B59154B17D5F3EAFFD6BA9B4EF79933132773F51A47787B3
 ```
 
 ### 12.3 源码哈希
@@ -787,6 +787,7 @@ pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18
 - 当前架构重点已从“能不能用”转为“安全边界、事务、异步生命周期和测试可重复性”。
 - 新增功能前先确认：是否触碰系统/PE/只读盘？是否破坏每盘独立图片语义？是否绕过 `IconWriter` 事务？是否在 worker 里碰 UI/QPixmap？
 - 不要以 README/BUG_REPORT 的旧行号或旧测试数修改代码；以当前 `src/**`、`pytest`/两套测试和 `build.py` 为准。
+
 
 
 
