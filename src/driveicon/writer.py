@@ -363,7 +363,7 @@ class IconWriter:
                 self._hide(dst)
 
         # 逆序补偿：注册表 → autorun.inf → 本次目标 ico
-        if undo.get("registry_written") and undo.get("registry_before") is not None:
+        if undo.get("registry_written"):
             try:
                 self._restore_registry_state(entry.letter, undo.get("registry_before"))
             except Exception:

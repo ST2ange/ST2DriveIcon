@@ -292,10 +292,26 @@ def main():
     fm = QFontMetrics(win.lbl_drive_info.font())
     avail = win.lbl_drive_info.contentsRect().width() - 6
     check("左栏详情宽度可用", avail > 100, f"-> {avail}px")
-    for d in drives:
-        text = f"图标：{M.describe_icon_status(d.letter, d.root)}"
+    # 固定覆盖全部状态分支，不随本机插拔的盘数浮动。
+    status_cases = [
+        ("autorun", {"our_autorun": True}),
+        ("autorun+注册表", {"our_autorun": True, "registry": True}),
+        ("第三方 autorun", {"autorun_icon": True}),
+        ("图标未生效", {"icon_file": True}),
+        ("默认图标", {}),
+    ]
+    for label, flags in status_cases:
+        st = {"icon_file": False, "our_autorun": False,
+              "autorun_icon": False, "registry": False}
+        st.update(flags)
+        text = f"图标：{M.describe_icon_status_from(st)}"
         w = fm.horizontalAdvance(text)
-        check(f"{d.letter} 状态行不超宽", w <= avail, f"-> {w}px / {avail}px  {text!r}")
+        check(f"{label} 状态行不超宽", w <= avail, f"-> {w}px / {avail}px  {text!r}")
+    if drives:
+        real_text = f"图标：{M.describe_icon_status(drives[0].letter, drives[0].root)}"
+        check("真实盘状态行不超宽",
+              fm.horizontalAdvance(real_text) <= avail,
+              f"-> {real_text!r}")
 
     print("\n[15] 预览标题不被截断")
     box = win.preview_256

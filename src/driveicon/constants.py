@@ -8,7 +8,7 @@ from .qt_compat import QIcon
 __author__ = "ST2ange | 基米奈 大肥鱼"
 __copyright__ = "Copyright (c) 2026 ST2ange | 基米奈 大肥鱼"
 __license__ = "MIT"
-__version__ = "2.15.0"
+__version__ = "2.15.1"
 APP_NAME = "ST2 の 磁盘个性化定制Tool"
 APP_VERSION = __version__
 APP_AUTHOR = "ST2ange | 基米奈 大肥鱼"
@@ -133,3 +133,4 @@ def app_icon() -> "QIcon":
         if not icon.isNull():
             return icon
     return QIcon()
+

@@ -153,8 +153,13 @@ class DriveRowDelegate(QStyledItemDelegate):
         main_color = option.palette.highlightedText().color() if selected \
             else option.palette.text().color()
         chips = meta.get("chips") or []
+        row1_chips = meta.get("row1_chips")
+        row2_chips = meta.get("row2_chips")
+        if row1_chips is None or row2_chips is None:
+            row1_chips = chips[:1]
+            row2_chips = chips[1:]
 
-        # 第一行：标题 + 可移动/本地胶囊
+        # 第一行：标题 + 类型/工程胶囊
         title = meta.get("title") or text.split("\n", 1)[0]
         painter.save()
         painter.setFont(main_font)
@@ -163,7 +168,7 @@ class DriveRowDelegate(QStyledItemDelegate):
         chip_gap = 5
         chip_x = text_left
         chip_widths = 0
-        for kind, label in chips[:1]:
+        for kind, label in row1_chips:
             width = QFontMetrics(main_font).horizontalAdvance(label) + 12
             chip_widths += width + chip_gap
         title_width = max(40, content_width - chip_widths)
@@ -180,24 +185,29 @@ class DriveRowDelegate(QStyledItemDelegate):
             0, min(title_width,
                    QFontMetrics(main_font).horizontalAdvance(title) + 8)
         )
-        for kind, label in chips[:1]:
+        for kind, label in row1_chips:
             chip_x += self._draw_chip(
                 painter, chip_x, body.top(), chip_h, label, kind, selected
             ) + chip_gap
 
-        # 第二行：副标题 + 状态胶囊
+        # 第二行：副标题 + 状态胶囊；容量文本优先完整显示，宁可少画胶囊
         row2_y = body.top() + 23
         subtitle = meta.get("subtitle") or (
             text.split("\n", 1)[1] if "\n" in text else ""
         )
-        status_chips = chips[1:]
-        used = 0
+        sub_metrics = QFontMetrics(small_font)
+        sub_full = sub_metrics.horizontalAdvance(subtitle or "")
+        available = content_width
         widths = []
-        for kind, label in status_chips:
-            w = QFontMetrics(small_font).horizontalAdvance(label) + 12
-            widths.append(w)
-            used += w + chip_gap
-        sub_width = max(40, content_width - used)
+        for kind, label in row2_chips:
+            widths.append(sub_metrics.horizontalAdvance(label) + 12)
+        keep = len(row2_chips)
+        while keep > 0:
+            used = sum(w + chip_gap for w in widths[:keep])
+            if available - used >= sub_full + 8:
+                break
+            keep -= 1
+        sub_width = max(40, min(available, sub_full + 2))
         painter.save()
         painter.setFont(small_font)
         painter.setPen(
@@ -207,17 +217,12 @@ class DriveRowDelegate(QStyledItemDelegate):
             painter.drawText(
                 QRect(text_left, row2_y, sub_width, 18),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                QFontMetrics(small_font).elidedText(
-                    subtitle, Qt.TextElideMode.ElideRight, sub_width
-                ),
+                subtitle,
             )
         painter.restore()
 
-        cx = text_left + max(
-            0, min(sub_width,
-                   QFontMetrics(small_font).horizontalAdvance(subtitle or "") + 8)
-        )
-        for (kind, label), w in zip(status_chips, widths):
+        cx = text_left + sub_width + 8
+        for (kind, label), w in zip(row2_chips[:keep], widths):
             if cx + w > body.right() + 1:
                 break
             cx += self._draw_chip(

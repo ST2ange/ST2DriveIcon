@@ -314,15 +314,21 @@ class ScreenColorPicker(QWidget):
         painter.drawLine(0, y + 1, self.width(), y + 1)
         painter.drawLine(x + 1, 0, x + 1, self.height())
 
-        if not self._image.isNull() and self.width() > 0 and self.height() > 0:
-            ix = int(max(0, min(self._image.width() - 1,
-                                x / max(1, self.width() - 1) * (self._image.width() - 1))))
-            iy = int(max(0, min(self._image.height() - 1,
-                                y / max(1, self.height() - 1) * (self._image.height() - 1))))
+        if not self._captures and self._image.isNull():
+            painter.end()
+            return
+        geom, image, local = self._capture_at(self.mapToGlobal(QPoint(self._pos)))
+        if not image.isNull() and geom.width() > 0 and geom.height() > 0:
+            ix = int(max(0, min(image.width() - 1,
+                                local.x() / max(1, geom.width() - 1)
+                                * (image.width() - 1))))
+            iy = int(max(0, min(image.height() - 1,
+                                local.y() / max(1, geom.height() - 1)
+                                * (image.height() - 1))))
             src = 15
-            sx = max(0, min(self._image.width() - src, ix - src // 2))
-            sy = max(0, min(self._image.height() - src, iy - src // 2))
-            patch = self._image.copy(sx, sy, src, src)
+            sx = max(0, min(image.width() - src, ix - src // 2))
+            sy = max(0, min(image.height() - src, iy - src // 2))
+            patch = image.copy(sx, sy, src, src)
             box = 116
             bx = x + 22 if x + 22 + box < self.width() else x - 22 - box
             by = y + 22 if y + 22 + box < self.height() else y - 22 - box

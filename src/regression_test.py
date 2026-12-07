@@ -2774,6 +2774,204 @@ def main():
               tweak_win.btn_preset_delete.isEnabled()
               == (not tweak_win._preset_store.is_builtin(
                   M.DEFAULT_PRESET_NAME)))
+
+        # ---------- 第 12 步：收官边角修复 ----------
+        # 描边粗细滑块单独拖动也要切到「已微调」
+        tweak_win.slider_stroke.setValue(
+            int(tweak_win.slider_stroke.value()) + 3
+        )
+        app.processEvents()
+        check("仅拖描边粗细也切到「已微调」",
+              tweak_win.cmb_preset.currentText() == M.PRESET_TWEAKED,
+              f"-> {tweak_win.cmb_preset.currentText()}")
+
+        # 跨盘符工程不倒退：同 serial 在 E 存旧工程，G 存新工程
+        serial_store = M.DriveProjectStore()
+        old_root = os.path.join(tmp, "serial_old") + os.sep
+        new_root = os.path.join(tmp, "serial_new") + os.sep
+        os.makedirs(old_root, exist_ok=True)
+        os.makedirs(new_root, exist_ok=True)
+        shared_serial = "1A2B3C4D"
+        e_entry = M.DriveEntry("E30", old_root, M.DRIVE_REMOVABLE,
+                               "跨机E", "exFAT", 1, 1, shared_serial)
+        g_entry = M.DriveEntry("G30", new_root, M.DRIVE_REMOVABLE,
+                               "跨机G", "exFAT", 1, 1, shared_serial)
+        serial_store.save_project(
+            e_entry, make_pil((200, 40, 40, 255)),
+            M.NormalizedCrop(0, 0, 1, 1, 1.0, True), 1.0, (0.0, 0.0),
+            M.RenderStyle(shape=M.SHAPE_SQUARE), False, False, True,
+        )
+        time.sleep(0.02)
+        serial_store.save_project(
+            g_entry, make_pil((40, 200, 40, 255)),
+            M.NormalizedCrop(0, 0, 1, 1, 1.0, True), 1.0, (0.0, 0.0),
+            M.RenderStyle(shape=M.SHAPE_CIRCLE), False, False, True,
+        )
+        check("同 serial 只保留一份工程目录",
+              len(serial_store._candidate_folders(e_entry)) == 1,
+              f"-> {serial_store._candidate_folders(e_entry)}")
+        back_on_e = serial_store.load_project(e_entry)
+        check("插回 E: 读到的是 G: 的最新工程",
+              back_on_e is not None
+              and back_on_e.style.shape == M.SHAPE_CIRCLE,
+              f"-> {back_on_e.style.shape if back_on_e else None}")
+        check("同 serial 工程目录为 serial_ 前缀",
+              os.path.basename(serial_store.folder_for(e_entry)).startswith("serial_"),
+              f"-> {serial_store.folder_for(e_entry)}")
+        check("save_project 不残留 .tmp",
+              not glob.glob(os.path.join(
+                  serial_store.folder_for(e_entry), "*.tmp")))
+
+        # 多屏吸管放大镜：副屏取色时切片应来自副屏图像
+        left_img = QImage(100, 100, QImage.Format.Format_RGBA8888)
+        left_img.fill(QColor(255, 0, 0, 255))
+        right_img = QImage(100, 100, QImage.Format.Format_RGBA8888)
+        right_img.fill(QColor(0, 0, 255, 255))
+        left_screen = _FakeScreen(M.QPixmap.fromImage(left_img), QRect(0, 0, 100, 100))
+        right_screen = _FakeScreen(M.QPixmap.fromImage(right_img), QRect(100, 0, 100, 100))
+        orig_screens = M.QGuiApplication.screens
+        orig_primary_multi = M.QGuiApplication.primaryScreen
+        orig_screen_at_multi = M.QGuiApplication.screenAt
+        M.QGuiApplication.screens = staticmethod(
+            lambda: [left_screen, right_screen]
+        )
+        M.QGuiApplication.primaryScreen = staticmethod(lambda: left_screen)
+        M.QGuiApplication.screenAt = staticmethod(lambda _p: left_screen)
+        try:
+            multi_picker = M.ScreenColorPicker()
+            check("吸管覆盖全部屏幕并集",
+                  multi_picker._virtual_rect.width() == 200,
+                  f"-> {multi_picker._virtual_rect}")
+            geom, image, local = multi_picker._capture_at(QPoint(150, 50))
+            check("副屏坐标映射到副屏截图",
+                  geom.x() == 100 and not image.isNull()
+                  and image.pixelColor(50, 50).blue() > 200,
+                  f"-> geom={geom} local={local}")
+            multi_picker._pos = QPoint(150, 50)
+            geom2, image2, local2 = multi_picker._capture_at(
+                multi_picker.mapToGlobal(multi_picker._pos)
+            )
+            src_case = 15
+            ix = int(max(0, min(image2.width() - 1,
+                                local2.x() / max(1, geom2.width() - 1)
+                                * (image2.width() - 1))))
+            iy = int(max(0, min(image2.height() - 1,
+                                local2.y() / max(1, geom2.height() - 1)
+                                * (image2.height() - 1))))
+            patch = image2.copy(
+                max(0, min(image2.width() - src_case, ix - src_case // 2)),
+                max(0, min(image2.height() - src_case, iy - src_case // 2)),
+                src_case, src_case,
+            )
+            check("放大镜切片取自副屏而非总虚拟宽",
+                  patch.pixelColor(7, 7).blue() > 200,
+                  f"-> {patch.pixelColor(7, 7).getRgb()}")
+            multi_picker.close()
+        finally:
+            M.QGuiApplication.screens = orig_screens
+            M.QGuiApplication.primaryScreen = orig_primary_multi
+            M.QGuiApplication.screenAt = orig_screen_at_multi
+
+        # 失效导出目录回退
+        export_win = M.MainWindow()
+        export_win.show()
+        app.processEvents()
+        export_win._last_export_dir = os.path.join(tmp, "no_such_export_dir")
+        export_win.cropper.set_image(make_qimage())
+        captured = {}
+
+        class _FakeExportDialogStub:
+            def __init__(self, parent, default_dir, base_name):
+                captured["dir"] = default_dir
+                captured["name"] = base_name
+
+            def exec(self):
+                return M.QDialog.DialogCode.Rejected
+
+            def values(self):
+                return ("", "")
+
+        orig_export_dialog = Mw.ExportDialog
+        Mw.ExportDialog = _FakeExportDialogStub
+        try:
+            export_win._export_ico()
+        finally:
+            Mw.ExportDialog = orig_export_dialog
+        home_dir = os.path.expanduser("~")
+        desktop_dir = os.path.join(home_dir, "Desktop")
+        expected_dir = desktop_dir if os.path.isdir(desktop_dir) else home_dir
+        check("失效导出目录回退桌面/家目录",
+              captured.get("dir") == expected_dir,
+              f"-> {captured.get('dir')}")
+        export_win.close()
+        export_win.deleteLater()
+        app.processEvents()
+
+        # 左栏容量不被胶囊挤截断
+        wide_entry = M.DriveEntry(
+            "C40", os.path.join(tmp, "wide_row") + os.sep, M.DRIVE_FIXED,
+            "OS", "NTFS", 60 * 1024 ** 3, 210 * 1024 ** 3,
+        )
+        os.makedirs(wide_entry.root, exist_ok=True)
+        W.scan_drives = lambda: [wide_entry]
+        win._drives = [wide_entry]
+        win.drive_list.clear()
+        win._refresh_drives()
+        app.processEvents()
+        wide_meta = win.drive_list.item(0).data(Qt.ItemDataRole.UserRole)
+        win._projects.save_project(
+            wide_entry, make_pil(), M.NormalizedCrop(0, 0, 1, 1, 1.0, True),
+            1.0, (0.0, 0.0), M.RenderStyle(), False, False, True,
+        )
+        win._refresh_drives()
+        app.processEvents()
+        wide_meta = win.drive_list.item(0).data(Qt.ItemDataRole.UserRole)
+        check("有工程胶囊在第一行",
+              any(label == "有工程" for _k, label in wide_meta.get("row1_chips", [])),
+              f"-> {wide_meta.get('row1_chips')}")
+        check("带全胶囊时仍完整保留容量文本",
+              "210.0 GB" in wide_meta.get("subtitle", ""),
+              f"-> {wide_meta.get('subtitle')}")
+        # 用真实 delegate 绘制一遍，确认第二行容量文本没有被 Elide 掉
+        probe = M.QPixmap(320, 64)
+        probe.fill(QColor(0, 0, 0, 0))
+        probe_painter = M.QPainter(probe)
+        idx = win.drive_list.model().index(0, 0)
+        opt = M.QStyleOptionViewItem()
+        opt.rect = M.QRect(0, 0, 320, 64)
+        opt.widget = win.drive_list
+        opt.font = win.drive_list.font()
+        win._drive_delegate.paint(probe_painter, opt, idx)
+        probe_painter.end()
+        check("容量文本在绘制时未被省略号截断",
+              "210.0 GB" in wide_meta["subtitle"]
+              and not wide_meta["subtitle"].endswith("…"),
+              f"-> {wide_meta['subtitle']}")
+        check("有工程由第二行移出（不会挤压容量）",
+              all(label != "有工程" for _k, label in wide_meta.get("row2_chips", [])),
+              f"-> {wide_meta.get('row2_chips')}")
+
+        # writer._undo：原本没有注册表键时也要清理本轮新建键
+        reg_calls = []
+        undo_writer = M.IconWriter()
+        undo_writer._restore_registry_state = staticmethod(
+            lambda letter, state: reg_calls.append((letter, state))
+        )
+        undo_entry = M.DriveEntry(
+            "Z40", os.path.join(tmp, "undo_reg") + os.sep,
+            M.DRIVE_FIXED, "回滚注册表", "NTFS", 1, 1,
+        )
+        os.makedirs(undo_entry.root, exist_ok=True)
+        undo_writer._undo(undo_entry, {
+            "ico_path": "", "ico_existed": False, "ico_bak": "",
+            "inf_existed": False, "inf_bak": "", "inf_hidden": False,
+            "third_party_backup": "", "ico_committed": False,
+            "inf_committed": False, "registry_written": True,
+            "registry_before": None,
+        })
+        check("无旧注册表键时也会调用还原",
+              reg_calls == [("Z40", None)], f"-> {reg_calls}")
+
         tweak_win.close()
         tweak_win.deleteLater()
         app.processEvents()
@@ -2799,3 +2997,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -311,8 +311,10 @@ class MainWindow(QMainWindow):
             if os.path.splitext(path)[1].lower() not in SUPPORTED_IMAGE_EXT:
                 return
             x, y = win32.drag_query_point(hdrop)
+            dpr = self.devicePixelRatioF() or 1.0
+            logical = QPointF(x / dpr, y / dpr).toPoint()
             viewport = self.drive_list.viewport()
-            local = viewport.mapFrom(self, QPointF(x, y).toPoint())
+            local = viewport.mapFrom(self, logical)
             row = self.drive_list.indexAt(local).row()
             if 0 <= row < len(self._drives):
                 self._on_image_dropped(row, path)
@@ -860,18 +862,19 @@ class MainWindow(QMainWindow):
         used = d.total - d.free
         percent = (used / d.total * 100.0) if d.total else 0.0
 
-        chips = [("usb" if d.is_removable else "local",
-                  "U盘" if d.is_removable else "本地")]
-        if has_custom:
-            chips.append(("custom", "已自定义"))
-        if policy.level == RiskLevel.SYSTEM:
-            chips.append(("system", "系统盘"))
-        elif policy.level == RiskLevel.BOOT_PE:
-            chips.append(("pe", "PE/引导"))
-        if policy.level == RiskLevel.READONLY:
-            chips.append(("readonly", "只读"))
+        row1_chips = [("usb" if d.is_removable else "local",
+                       "U盘" if d.is_removable else "本地")]
         if has_project:
-            chips.append(("project", "有工程"))
+            row1_chips.append(("project", "有工程"))
+        row2_chips = []
+        if has_custom:
+            row2_chips.append(("custom", "已自定义"))
+        if policy.level == RiskLevel.SYSTEM:
+            row2_chips.append(("system", "系统盘"))
+        elif policy.level == RiskLevel.BOOT_PE:
+            row2_chips.append(("pe", "PE/引导"))
+        if policy.level == RiskLevel.READONLY:
+            row2_chips.append(("readonly", "只读"))
 
         subtitle = f"{d.fs or '未知'} · {human_size(d.total)}"
         return {
@@ -885,7 +888,9 @@ class MainWindow(QMainWindow):
             "risk": policy.level,
             "usage_percent": percent,
             "has_project": has_project,
-            "chips": chips,
+            "chips": row1_chips + row2_chips,
+            "row1_chips": row1_chips,
+            "row2_chips": row2_chips,
         }
 
     def _drives_signature(self) -> tuple:
@@ -1737,6 +1742,7 @@ class MainWindow(QMainWindow):
         self.cropper.setFocus()
         self._save_crop_state()
         self._update_apply_enabled()
+        self._sync_preset_selection()
         self.statusBar().showMessage(
             f"{d.letter}: 已恢复上次应用前的工程状态，可继续微调"
         )
@@ -1943,6 +1949,7 @@ class MainWindow(QMainWindow):
         self.lbl_stroke.setText(f"{value} px")
         if self.chk_stroke.isChecked():
             self._update_previews()
+        self._on_preset_controls_changed()
 
     def _add_shadow_row(self, grid, row, text, lo, hi, value, suffix):
         lbl = QLabel(text)
@@ -2497,8 +2504,11 @@ class MainWindow(QMainWindow):
             base_name = f"driveicon_{self._current.letter}"
         home = os.path.expanduser("~")
         desktop = os.path.join(home, "Desktop")
-        default_dir = self._last_export_dir or (
-            desktop if os.path.isdir(desktop) else home
+        fallback_dir = desktop if os.path.isdir(desktop) else home
+        default_dir = (
+            self._last_export_dir
+            if self._last_export_dir and os.path.isdir(self._last_export_dir)
+            else fallback_dir
         )
         dialog = ExportDialog(self, default_dir, base_name)
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -2655,34 +2665,6 @@ class MainWindow(QMainWindow):
             QApplication.quit()
         else:
             self._warn("提权失败", "无法启动管理员进程，请右键程序选择「以管理员身份运行」。")
-
-    def keyPressEvent(self, event):
-        """窗口级快捷键：不抢输入框的按键，事件到达主窗口时才处理。"""
-        if self.cropper.has_image():
-            key = event.key()
-            if key == Qt.Key.Key_Escape:
-                self._cancel_edit()
-                event.accept()
-                return
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._apply_icon()
-                event.accept()
-                return
-            shape_map = {
-                Qt.Key.Key_1: SHAPE_SQUARE,
-                Qt.Key.Key_2: SHAPE_ROUNDED,
-                Qt.Key.Key_3: SHAPE_CIRCLE,
-            }
-            if key in shape_map and not (
-                event.modifiers() & (Qt.KeyboardModifier.ControlModifier
-                                     | Qt.KeyboardModifier.AltModifier)
-            ):
-                focus = QApplication.focusWidget()
-                if not isinstance(focus, QLineEdit):
-                    self._on_shape_changed(shape_map[key])
-                    event.accept()
-                    return
-        super().keyPressEvent(event)
 
     def dragEnterEvent(self, event):
         if self._io_busy:

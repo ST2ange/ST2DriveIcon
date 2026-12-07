@@ -99,7 +99,14 @@ class DriveProjectStore:
                 ordered.append(key)
         return ordered
 
+    @staticmethod
+    def _serial_key(serial: str) -> str:
+        return _safe_key(f"serial_{serial}")
+
     def folder_for(self, entry: DriveEntry) -> str:
+        """同一块物理盘统一落到 serial 目录，避免换盘符后出现多份快照。"""
+        if entry.serial:
+            return os.path.join(self.root, self._serial_key(entry.serial))
         return os.path.join(self.root, self._entry_keys(entry)[0])
 
     # ---------- 写入
@@ -116,6 +123,8 @@ class DriveProjectStore:
         shadow_enabled: bool,
         write_registry: bool,
     ) -> bool:
+        tmp_png = ""
+        tmp_json = ""
         try:
             folder = self.folder_for(entry)
             os.makedirs(folder, exist_ok=True)
@@ -140,18 +149,51 @@ class DriveProjectStore:
                 folder=folder,
             )
             tmp_png = os.path.join(folder, SOURCE_FILENAME + ".tmp")
+            tmp_json = os.path.join(folder, PROJECT_FILENAME + ".tmp")
             source.save(tmp_png, format="PNG")
             os.replace(tmp_png, os.path.join(folder, SOURCE_FILENAME))
 
-            tmp_json = os.path.join(folder, PROJECT_FILENAME + ".tmp")
             with open(tmp_json, "w", encoding="utf-8") as f:
                 json.dump(project.to_dict(), f, ensure_ascii=False, indent=2)
             os.replace(tmp_json, os.path.join(folder, PROJECT_FILENAME))
+            if entry.serial:
+                self._prune_serial_duplicates(entry)
             return True
         except Exception:
             return False
+        finally:
+            for path in (tmp_png, tmp_json):
+                if os.path.exists(path):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
 
     # ---------- 查找
+
+    def _prune_serial_duplicates(self, entry: DriveEntry) -> None:
+        """同一 serial 只保留 canonical 目录，清掉旧盘符遗留的快照目录。"""
+        if not entry.serial or not os.path.isdir(self.root):
+            return
+        keep = os.path.abspath(self.folder_for(entry))
+        for name in os.listdir(self.root):
+            folder = os.path.join(self.root, name)
+            if not os.path.isdir(folder) or os.path.abspath(folder) == keep:
+                continue
+            data = self._read_json(folder)
+            if not data or data.get("serial") != entry.serial:
+                continue
+            for filename in (SOURCE_FILENAME, PROJECT_FILENAME):
+                path = os.path.join(folder, filename)
+                if os.path.exists(path):
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass
 
     def _candidate_folders(self, entry: DriveEntry) -> list:
         folders = []
@@ -191,23 +233,28 @@ class DriveProjectStore:
             return None
 
     def find_project(self, entry: DriveEntry) -> Optional[str]:
-        """优先 identity 精确匹配，其次同 serial（U 盘换盘符仍可找回）。"""
-        candidates = self._candidate_folders(entry)
+        """同 serial 取 saved_at 最新的工程；无 serial 时才只按 identity 匹配。"""
         parsed = []
-        for folder in candidates:
+        for folder in self._candidate_folders(entry):
             data = self._read_json(folder)
             if not data:
                 continue
             if not os.path.exists(os.path.join(folder, SOURCE_FILENAME)):
                 continue
-            parsed.append((folder, data))
-        for folder, data in parsed:
+            parsed.append((float(data.get("saved_at") or 0.0), folder, data))
+
+        if entry.serial:
+            same_serial = [
+                item for item in parsed
+                if item[2].get("serial") == entry.serial
+            ]
+            if same_serial:
+                same_serial.sort(key=lambda item: item[0], reverse=True)
+                return same_serial[0][1]
+
+        for _saved, folder, data in parsed:
             if data.get("identity") == entry.identity:
                 return folder
-        if entry.serial:
-            for folder, data in parsed:
-                if data.get("serial") == entry.serial:
-                    return folder
         return None
 
     def has_project(self, entry: Optional[DriveEntry]) -> bool:
