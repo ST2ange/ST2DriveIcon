@@ -16,12 +16,12 @@
           '080404B0',
           [
             StringStruct('CompanyName', 'ST2ange'),
-            StringStruct('FileDescription', 'DriveIcon Studio - 一键盘符图标定制工具'),
+            StringStruct('FileDescription', 'ST2DriveIcon - 磁盘图标个性化定制工具'),
             StringStruct('FileVersion', '2.15.1'),
-            StringStruct('InternalName', 'DriveIconStudio'),
+            StringStruct('InternalName', 'ST2DriveIcon'),
             StringStruct('LegalCopyright', 'Copyright (c) 2026 ST2ange | 基米奈 大肥鱼'),
-            StringStruct('OriginalFilename', 'DriveIconStudio.exe'),
-            StringStruct('ProductName', 'DriveIcon Studio'),
+            StringStruct('OriginalFilename', 'ST2DriveIcon.exe'),
+            StringStruct('ProductName', 'ST2DriveIcon'),
             StringStruct('ProductVersion', '2.15.1')
           ]
         )

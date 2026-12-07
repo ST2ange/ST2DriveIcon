@@ -18,7 +18,7 @@
 7. **关闭窗口有线程收尾**：`closeEvent` 停止定时器、作废预览 generation、取消 I/O 并等待线程/预览池结束，避免 `QThread: Destroyed while thread is still running`。
 8. **当前测试基线**：`smoke_test.py` 172/172；`regression_test.py` 357/357；pytest 统一入口 2/2。
 9. **构建已自动化**：根目录 `python build.py` 做版本/资源检查、测试门禁、PyInstaller 打包、EXE 版本与 SHA-256 验收。
-10. **绿色便携**：预设 / 工程快照 / 设置 INI / 日志全部放在 `DriveIconStudio.exe` 同级目录（`app_storage_dir()`），U 盘换盘符也不影响读取；只有目录不可写才回退 `%LOCALAPPDATA%`。
+10. **绿色便携**：预设 / 工程快照 / 设置 INI / 日志全部放在 `ST2DriveIcon.exe` 同级目录（`app_storage_dir()`），U 盘换盘符也不影响读取；只有目录不可写才回退 `%LOCALAPPDATA%`。
 11. **图标内容指纹命名**：图标文件为 `drive_icon_<8hex>.ico`，内容变化即换名，彻底绕过 Windows 跨电脑图标缓存；旧版 `drive_icon.ico` / `.drive_icon.ico` 完全兼容。
 
 ---
@@ -53,9 +53,9 @@
 | 版本 | **2.15.1** |
 | 入口 | `src/main.py`，约 97 行，薄入口 + re-export 门面 |
 | 应用包 | `src/driveicon/`，核心与 UI 分层 |
-| 发布 exe | `DriveIconStudio.exe`，**55,181,511 B** |
+| 发布 exe | `ST2DriveIcon.exe`，**55,181,722 B** |
 | exe VersionInfo | FileVersion/ProductVersion = **2.15.1** |
-| exe SHA-256 | `B85485B4FB2FC456B59154B17D5F3EAFFD6BA9B4EF79933132773F51A47787B3` |
+| exe SHA-256 | `D4D6AF65019D5FA28568D7FC2E6928EA0B647F04CBD04E6EF4901158F4FAC9A3` |
 | EXE 形态 | PyInstaller `--onefile --windowed --uac-admin`，启动请求管理员权限 |
 | 测试 | smoke 172/172；regression 357/357；pytest 2/2 |
 | 数据存储 | 便携：`app_storage_dir()`（EXE 同级）；不可写才回退 `%LOCALAPPDATA%\DriveIconStudio` |
@@ -175,7 +175,7 @@ python build.py
 2. 检查 `src/main.py`、`src/app.ico`、`src/check.png`、`src/version_info.txt`。
 3. 测试门禁：smoke、regression、pytest；任一失败立即中止。
 4. 执行 PyInstaller：
-   `--noconfirm --onefile --windowed --name DriveIconStudio --icon src/app.ico --uac-admin --version-file src/version_info.txt --paths src --add-data "src/app.ico;." --add-data "src/check.png;." --exclude-module tkinter --exclude-module PyQt5 --exclude-module PyQt6 src/main.py`
+   `--noconfirm --onefile --windowed --name ST2DriveIcon --icon src/app.ico --uac-admin --version-file src/version_info.txt --paths src --add-data "src/app.ico;." --add-data "src/check.png;." --exclude-module tkinter --exclude-module PyQt5 --exclude-module PyQt6 src/main.py`
 5. 确认生成 EXE，校验版本资源 = 2.15.1，复制到项目根目录，输出大小和 SHA-256。
 6. 清理 `build/`、`dist/`、`.spec`、`.pytest_cache/`、`__pycache__/`。
 
@@ -678,10 +678,10 @@ write_drive(entry, base_pil, style, ...)
 当前产物：
 
 ```text
-DriveIconStudio.exe
-55,181,511 B
+ST2DriveIcon.exe
+55,181,722 B
 2.15.1
-SHA-256 B85485B4FB2FC456B59154B17D5F3EAFFD6BA9B4EF79933132773F51A47787B3
+SHA-256 D4D6AF65019D5FA28568D7FC2E6928EA0B647F04CBD04E6EF4901158F4FAC9A3
 ```
 
 ### 12.3 源码哈希
@@ -787,6 +787,8 @@ pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18
 - 当前架构重点已从“能不能用”转为“安全边界、事务、异步生命周期和测试可重复性”。
 - 新增功能前先确认：是否触碰系统/PE/只读盘？是否破坏每盘独立图片语义？是否绕过 `IconWriter` 事务？是否在 worker 里碰 UI/QPixmap？
 - 不要以 README/BUG_REPORT 的旧行号或旧测试数修改代码；以当前 `src/**`、`pytest`/两套测试和 `build.py` 为准。
+
+
 
 
 

@@ -1,4 +1,4 @@
-﻿# DriveIcon Studio · ST2 の 磁盘个性化定制Tool
+﻿# ST2DriveIcon · ST2 の 磁盘个性化定制Tool
 
 [![Version](https://img.shields.io/badge/version-2.15.1-4c8dff.svg)](#更新日志)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0a7cd6.svg)](#系统要求)
@@ -53,7 +53,7 @@ DriveIconStudio_projects/serial_<卷序列号>/
 
 ### 真·单文件 U 盘绿色便携
 
-只需要一个 `DriveIconStudio.exe`。所有运行期数据都在 EXE 同级目录：
+只需要一个 `ST2DriveIcon.exe`。所有运行期数据都在 EXE 同级目录：
 
 | 文件 | 用途 |
 |---|---|
@@ -63,6 +63,8 @@ DriveIconStudio_projects/serial_<卷序列号>/
 | `DriveIconStudio.log` | 运行日志 |
 
 盘符变化也不影响读取（路径始终基于 `sys.executable`）。不写 HKCU 个人配置项，不依赖安装程序。
+
+> 数据文件名沿用 `DriveIconStudio*` 前缀，用于兼容旧版本 U 盘里已有的预设与工程，升级后不会丢失。
 
 ### 高危盘安全护栏
 
@@ -108,7 +110,7 @@ python src\main.py
 
 ## 快速上手（普通用户）
 
-1. 打开右侧 **Releases** 页面，下载最新的 `DriveIconStudio.exe`
+1. 打开右侧 **Releases** 页面，下载最新的 `ST2DriveIcon.exe`
 2. 把 EXE 放到 U 盘根目录（或任意文件夹），双击运行
 3. 弹出 UAC 时选择「是」—— 写本地磁盘注册表、通知资源管理器刷新图标需要管理员权限
 4. 左侧选择目标磁盘 → 选择图片 → 拖动裁剪 → 选形状 / 描边 / 阴影 → 点「确定并应用图标」
@@ -172,16 +174,16 @@ python build.py
 5. EXE 版本资源、大小、SHA-256 验收
 6. 清理 `build/`、`dist/`、`.spec` 与测试缓存
 
-产物复制到项目根目录 `DriveIconStudio.exe`。
+产物复制到项目根目录 `ST2DriveIcon.exe`。
 
-> PyInstaller `--onefile` 启动器会有一个父进程和一个实际应用子进程，任务管理器中看到两个 `DriveIconStudio.exe` 属正常现象。
+> PyInstaller `--onefile` 启动器会有一个父进程和一个实际应用子进程，任务管理器中看到两个 `ST2DriveIcon.exe` 属正常现象。
 
 ---
 
 ## 项目结构
 
 ```text
-DriveIconStudio/
+ST2DriveIcon/
 ├─ src/
 │  ├─ main.py                     # 薄入口：日志、QApplication、MainWindow
 │  ├─ driveicon/
@@ -246,8 +248,8 @@ DriveIconStudio/
 
 ```text
 版本:      2.15.1
-大小:      55,181,511 字节
-SHA-256:   B85485B4FB2FC456B59154B17D5F3EAFFD6BA9B4EF79933132773F51A47787B3
+大小:      55,181,722 字节
+SHA-256:   D4D6AF65019D5FA28568D7FC2E6928EA0B647F04CBD04E6EF4901158F4FAC9A3
 ```
 
 > 每次发版请以 Release 页面标注的大小与 SHA-256 为准。
@@ -357,4 +359,6 @@ Copyright (c) 2026 ST2ange | 基米奈 大肥鱼
 ## 免责声明
 
 本工具只修改磁盘图标的显示配置，不触碰磁盘数据、不格式化、不修改引导记录。使用前仍建议对重要数据做好备份。因误操作导致的任何损失，作者不承担责任。
+
+
 

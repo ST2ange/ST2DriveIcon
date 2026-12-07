@@ -2,7 +2,7 @@
 版本 2.15.1　作者：ST2ange | 基米奈 大肥鱼
 
 ■ 分发形态
-  从 GitHub Releases 下载 DriveIconStudio.exe，双击即用，会弹 UAC
+  从 GitHub Releases 下载 ST2DriveIcon.exe，双击即用，会弹 UAC
   （写本地盘注册表 / 改卷标 / 通知资源管理器都需要管理员权限）
   单文件绿色便携：把 EXE 放进 U 盘，预设、设置、工程、日志都保存在 EXE 同级目录
   换电脑、换盘符都不会读错预设或工程
@@ -103,6 +103,7 @@
   src\main.py（薄入口）　src\driveicon\（分层模块）　src\make_icon.py
   src\smoke_test.py（172 项）　src\regression_test.py（357 项）
   测试/构建：pytest、build.py
+
 
 
 

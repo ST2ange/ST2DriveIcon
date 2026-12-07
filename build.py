@@ -14,10 +14,10 @@ from typing import Iterable, List, Tuple
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
-EXE = ROOT / "DriveIconStudio.exe"
+EXE = ROOT / "ST2DriveIcon.exe"
 BUILD_DIR = ROOT / "build"
 DIST_DIR = ROOT / "dist"
-SPEC_FILE = ROOT / "DriveIconStudio.spec"
+SPEC_FILE = ROOT / "ST2DriveIcon.spec"
 
 REQUIRED_RESOURCES = (
     SRC / "main.py",
@@ -170,7 +170,7 @@ def build_exe() -> Path:
         "--noconfirm",
         "--onefile",
         "--windowed",
-        "--name", "DriveIconStudio",
+        "--name", "ST2DriveIcon",
         "--icon", str(SRC / "app.ico"),
         "--uac-admin",
         "--version-file", str(SRC / "version_info.txt"),
@@ -190,9 +190,9 @@ def build_exe() -> Path:
         print(f"[失败] PyInstaller 退出码 {proc.returncode}", flush=True)
         _print_tail(proc, 80)
         raise BuildError("PyInstaller 打包失败")
-    built = DIST_DIR / "DriveIconStudio.exe"
+    built = DIST_DIR / "ST2DriveIcon.exe"
     if not built.exists() or built.stat().st_size <= 0:
-        raise BuildError("PyInstaller 未生成有效 DriveIconStudio.exe")
+        raise BuildError("PyInstaller 未生成有效 ST2DriveIcon.exe")
     shutil.copy2(built, EXE)
     _clean_build_artifacts(include_workdir=True)
     if not EXE.exists() or EXE.stat().st_size <= 0:

@@ -2224,7 +2224,7 @@ def main():
         old_frozen_env = os.environ.pop("DRIVEICON_DATA_DIR", None)
         try:
             sys.frozen = True
-            sys.executable = os.path.join(frozen_dir, "DriveIconStudio.exe")
+            sys.executable = os.path.join(frozen_dir, "ST2DriveIcon.exe")
             check("冻结运行数据目录为 EXE 同级",
                   os.path.normcase(os.path.abspath(M.app_storage_dir()))
                   == os.path.normcase(os.path.abspath(frozen_dir)),
@@ -2997,4 +2997,5 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
 
