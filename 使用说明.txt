@@ -1,5 +1,5 @@
 ﻿【ST2 の 磁盘个性化定制Tool · 使用说明】
-版本 2.15.1　作者：ST2ange | 基米奈 大肥鱼
+版本 2.15.2　作者：ST2ange | 基米奈 大肥鱼
 
 ■ 分发形态
   从 GitHub Releases 下载 ST2DriveIcon.exe，双击即用，会弹 UAC
@@ -57,7 +57,7 @@
   名称写在磁盘内部，换电脑、删软件都还在；改名会同步 autorun.inf 的 Label
 
 ■ 图标存在哪
-    drive_icon_<8位内容指纹>.ico + autorun.inf 写在目标盘根目录（隐藏+系统）
+    U 盘写 drive_icon_<8位内容指纹>.ico，本地盘写固定的 drive_icon.ico（隐藏+系统）
     图标内容一变文件名就变，换电脑不会再命中旧的 Windows 图标缓存
     本地磁盘额外写 HKLM\...\DriveIcons\<盘符>\DefaultIcon
     U 盘只写 autorun（不写注册表，避免换盘后残留）
@@ -103,6 +103,8 @@
   src\main.py（薄入口）　src\driveicon\（分层模块）　src\make_icon.py
   src\smoke_test.py（172 项）　src\regression_test.py（357 项）
   测试/构建：pytest、build.py
+
+
 
 
 

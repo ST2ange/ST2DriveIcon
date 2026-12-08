@@ -1264,6 +1264,37 @@ def main():
                   tmp, "fp_export", source_ico=M.find_drive_icon_file(fp_root)
               )["png_count"] == 7)
 
+        # 本地固定盘必须用稳定文件名，规避 Win11 24H2 对新名字缓存解析失败
+        fixed_root = os.path.join(tmp, "fixed_stable_name") + os.sep
+        os.makedirs(fixed_root, exist_ok=True)
+        fixed_entry = M.DriveEntry(
+            "S12", fixed_root, M.DRIVE_FIXED, "本地稳定名", "NTFS", 1, 1,
+        )
+        fixed_writer = M.IconWriter()
+        fixed_a = fixed_writer.write_drive(
+            fixed_entry, make_pil((180, 40, 40, 255)),
+            M.RenderStyle(), write_registry=False, refresh=False,
+        )
+        check("本地盘图标使用稳定文件名",
+              os.path.basename(fixed_a.ico_path) == M.ICON_FILENAME,
+              f"-> {os.path.basename(fixed_a.ico_path)}")
+        fixed_b = fixed_writer.write_drive(
+            fixed_entry, make_pil((40, 180, 40, 255)),
+            M.RenderStyle(), write_registry=False, refresh=False,
+        )
+        check("本地盘换图后文件名不变",
+              fixed_b.ico_path == fixed_a.ico_path,
+              f"-> {fixed_a.ico_path} / {fixed_b.ico_path}")
+        check("本地盘盘上只保留一个 ico",
+              [n for n in os.listdir(fixed_root) if n.lower().endswith(".ico")]
+              == [M.ICON_FILENAME],
+              f"-> {os.listdir(fixed_root)}")
+        check("本地盘 autorun 指向稳定文件名",
+              f"Icon={M.ICON_FILENAME},0" in open(
+                  os.path.join(fixed_root, M.AUTORUN_FILENAME),
+                  "r", encoding="utf-16", errors="ignore",
+              ).read())
+
         # 指纹写入失败事务：旧图 A 保留，新图 B 清理
         tx_root = os.path.join(tmp, "fp_tx") + os.sep
         os.makedirs(tx_root, exist_ok=True)

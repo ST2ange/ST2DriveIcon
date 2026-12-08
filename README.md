@@ -1,6 +1,6 @@
 ﻿# ST2DriveIcon · ST2 の 磁盘个性化定制Tool
 
-[![Version](https://img.shields.io/badge/version-2.15.1-4c8dff.svg)](#更新日志)
+[![Version](https://img.shields.io/badge/version-2.15.2-4c8dff.svg)](#更新日志)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0a7cd6.svg)](#系统要求)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776ab.svg)](https://www.python.org/)
 [![UI](https://img.shields.io/badge/UI-PySide6%20%7C%20PyQt6%20fallback-41cd52.svg)](https://doc.qt.io/qtforpython/)
@@ -97,7 +97,7 @@ DriveIconStudio_projects/serial_<卷序列号>/
 
 ## 界面预览
 
-> 截图待补充 v2.15.1 干净主界面。仓库中的 `review_screenshots/` 为历史版本开发验收图，不代表当前 UI，README 不引用旧版本截图。
+> 截图待补充 v2.15.2 干净主界面。仓库中的 `review_screenshots/` 为历史版本开发验收图，不代表当前 UI，README 不引用旧版本截图。
 
 建议的截图方式：
 
@@ -247,9 +247,9 @@ ST2DriveIcon/
 当前版本构建产物：
 
 ```text
-版本:      2.15.1
-大小:      55,181,722 字节
-SHA-256:   D4D6AF65019D5FA28568D7FC2E6928EA0B647F04CBD04E6EF4901158F4FAC9A3
+版本:      2.15.2
+大小:      55,181,771 字节
+SHA-256:   700278B8E5C4DBB933D4FA57B469F0972B2433FD9611011B4DF74C3830C1A8E0
 ```
 
 > 每次发版请以 Release 页面标注的大小与 SHA-256 为准。
@@ -276,6 +276,13 @@ A：会。它们保存在 EXE 同级目录，随 U 盘一起携带；盘符变�
 ---
 
 ## 更新日志
+
+### v2.15.2
+
+- **修复**：部分 Windows 11 24H2 机器上，本地固定盘（如 C:、D:）应用图标后资源管理器仍显示系统默认盘图标，F5、`ie4uinit`、重启资源管理器均无效。根因是该系统版本对本地盘的**新图标文件名**会缓存一次解析失败，之后不再重读。
+- **变更**：本地固定盘改用稳定的 `drive_icon.ico`（每次覆盖同一路径）；可移动 U 盘继续使用内容指纹 `drive_icon_<hash8>.ico`，跨电脑防缓存能力不受影响。
+- **兼容**：旧版留下的 `drive_icon_<hash8>.ico` 在下次应用时自动清理；读取逻辑仍同时兼容指纹名与 `drive_icon.ico` / `.drive_icon.ico`。
+- **测试**：`smoke_test.py` 172 项；`regression_test.py` 361 项；pytest 2 项。
 
 ### v2.15.1
 
@@ -359,6 +366,8 @@ Copyright (c) 2026 ST2ange | 基米奈 大肥鱼
 ## 免责声明
 
 本工具只修改磁盘图标的显示配置，不触碰磁盘数据、不格式化、不修改引导记录。使用前仍建议对重要数据做好备份。因误操作导致的任何损失，作者不承担责任。
+
+
 
 
 

@@ -145,11 +145,15 @@ class IconWriter:
     ) -> WriteInfo:
         """两阶段写入：staging 后提交；失败按 undo_log 逆序恢复文件。
 
-        图标文件按内容指纹命名为 drive_icon_<hash8>.ico，避免 Windows
-        按文件名缓存图标，导致换电脑后仍显示旧图。
+        目标文件名按盘类型区分：
+        - 可移动盘用内容指纹 drive_icon_<hash8>.ico，换电脑不会命中旧缓存；
+        - 本地固定盘用稳定的 drive_icon.ico。部分 Windows 版本（如 Win11 24H2）
+          对本地盘的新文件名会缓存一次解析失败，之后即使文件正确也不重读，
+          稳定文件名可以规避这个 shell 缺陷。
         """
         root = entry.root
         inf_path = os.path.join(root, AUTORUN_FILENAME)
+        use_hash_name = entry.drive_type != DRIVE_FIXED
         pid = os.getpid()
         staged_ico = os.path.join(root, f"drive_icon_stage.{pid}.tmp")
         tmp_inf = f"{inf_path}.{pid}.tmp"
@@ -214,7 +218,10 @@ class IconWriter:
             )
             with open(staged_ico, "rb") as f:
                 hash8 = hashlib.sha256(f.read()).hexdigest()[:8]
-            target_name = f"{ICON_FILE_PREFIX}{hash8}.ico"
+            if use_hash_name:
+                target_name = f"{ICON_FILE_PREFIX}{hash8}.ico"
+            else:
+                target_name = ICON_FILENAME
             ico_path = os.path.join(root, target_name)
             ico_bak = f"{ico_path}.{pid}.txn_bak"
             undo.update({
