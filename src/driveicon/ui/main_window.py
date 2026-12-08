@@ -1332,14 +1332,16 @@ class MainWindow(QMainWindow):
             return
         ext = os.path.splitext(path)[1].lower()
         if ext not in SUPPORTED_IMAGE_EXT:
-            self._warn("不支持的格式", f"仅支持 PNG / JPG / WEBP / BMP，当前为 {ext or '未知'}。")
+            self._warn(
+                "不支持的格式",
+                "支持的格式：" + " / ".join(sorted(SUPPORTED_IMAGE_EXT)) +
+                f"\n当前为 {ext or '未知'}。",
+            )
             return
         try:
-            reader = QImageReader(path)
-            reader.setAutoTransform(True)      # 应用 JPEG EXIF 方向
-            img = reader.read()
+            img = load_image_qimage(path)
             if img.isNull():
-                raise ValueError(reader.errorString() or "图像解码失败")
+                raise ValueError("图像解码失败")
             self._apply_loaded_qimage(img, os.path.basename(path))
         except Exception as exc:
             self._warn("图片无法读取", f"文件可能已损坏或格式不受支持。\n\n{exc}")
@@ -1378,7 +1380,7 @@ class MainWindow(QMainWindow):
         self._update_apply_enabled()
 
     def _paste_from_clipboard(self) -> None:
-        """Ctrl+V：优先剪贴板位图，其次资源管理器复制的图片文件。"""
+        """Ctrl+V：剪贴板位图 / 复制的图片文件 / ICO 原始数据都支持。"""
         if self._io_busy:
             self.statusBar().showMessage("后台任务执行中，已忽略粘贴")
             return
@@ -1386,17 +1388,28 @@ class MainWindow(QMainWindow):
         if mime is None:
             self.statusBar().showMessage("剪贴板中没有可用图片")
             return
+        # 资源管理器里复制的图片文件优先：能保留 ICO 的最大层与原始画质
+        if mime.hasUrls():
+            for url in mime.urls():
+                path = url.toLocalFile()
+                if path and os.path.splitext(path)[1].lower() in SUPPORTED_IMAGE_EXT:
+                    self._load_image(path)
+                    return
         if mime.hasImage():
             raw = mime.imageData()
             img = raw if isinstance(raw, QImage) else QImage(raw)
             if isinstance(img, QImage) and not img.isNull():
                 self._apply_loaded_qimage(img, "剪贴板图片")
                 return
-        if mime.hasUrls():
-            for url in mime.urls():
-                path = url.toLocalFile()
-                if path and os.path.splitext(path)[1].lower() in SUPPORTED_IMAGE_EXT:
-                    self._load_image(path)
+        # 某些程序把图片以原始字节放进剪贴板（如浏览器复制的 ICO）
+        for fmt in ("image/x-icon", "image/vnd.microsoft.icon", "image/webp"):
+            if mime.hasFormat(fmt):
+                try:
+                    img = load_image_bytes_qimage(bytes(mime.data(fmt)))
+                except Exception:
+                    continue
+                if not img.isNull():
+                    self._apply_loaded_qimage(img, "剪贴板图片")
                     return
         self.statusBar().showMessage("剪贴板中没有可用图片")
 

@@ -2,7 +2,7 @@
 
 > 面向对象：接手架构设计、代码指导或继续开发的 AI / 工程师。
 > 目的：不依赖本机文件，也能快速理解项目目标、当前实现、数据流、约束、风险和可演进方向。
-> 版本：**2.15.2**（2026-12-06）
+> 版本：**2.15.3**（2026-12-06）
 > 当前事实优先级：`src/**` > 本文件 > `README.md` / `BUG_REPORT.md`。历史 BUG 条目可能保留修复前的旧行号和旧测试数，以“当前实现”章节为准。
 
 ---
@@ -16,7 +16,7 @@
 5. **UI 不再同步阻塞**：预览走 `QThreadPool`，写盘/恢复/导出走 `QThread`；主线程负责策略确认、弹窗和最终状态。
 6. **热插拔自动刷新**：`WM_DEVICECHANGE` 经 350ms 防抖触发扫描；I/O 忙碌时延后到任务结束。
 7. **关闭窗口有线程收尾**：`closeEvent` 停止定时器、作废预览 generation、取消 I/O 并等待线程/预览池结束，避免 `QThread: Destroyed while thread is still running`。
-8. **当前测试基线**：`smoke_test.py` 172/172；`regression_test.py` 361/361；pytest 统一入口 2/2。
+8. **当前测试基线**：`smoke_test.py` 172/172；`regression_test.py` 368/368；pytest 统一入口 2/2。
 9. **构建已自动化**：根目录 `python build.py` 做版本/资源检查、测试门禁、PyInstaller 打包、EXE 版本与 SHA-256 验收。
 10. **绿色便携**：预设 / 工程快照 / 设置 INI / 日志全部放在 `ST2DriveIcon.exe` 同级目录（`app_storage_dir()`），U 盘换盘符也不影响读取；只有目录不可写才回退 `%LOCALAPPDATA%`。
 11. **图标内容指纹命名**：图标文件为 `drive_icon_<8hex>.ico`，内容变化即换名，彻底绕过 Windows 跨电脑图标缓存；旧版 `drive_icon.ico` / `.drive_icon.ico` 完全兼容。
@@ -50,14 +50,14 @@
 
 | 项目 | 状态 |
 |---|---|
-| 版本 | **2.15.2** |
+| 版本 | **2.15.3** |
 | 入口 | `src/main.py`，约 97 行，薄入口 + re-export 门面 |
 | 应用包 | `src/driveicon/`，核心与 UI 分层 |
-| 发布 exe | `ST2DriveIcon.exe`，**55,181,771 B** |
-| exe VersionInfo | FileVersion/ProductVersion = **2.15.2** |
-| exe SHA-256 | `700278B8E5C4DBB933D4FA57B469F0972B2433FD9611011B4DF74C3830C1A8E0` |
+| 发布 exe | `ST2DriveIcon.exe`，**55,183,441 B** |
+| exe VersionInfo | FileVersion/ProductVersion = **2.15.3** |
+| exe SHA-256 | `0EFD95662244A7EE380EF3F823FFD46666529DAA4BC88E70ED85E2B7A94A7B36` |
 | EXE 形态 | PyInstaller `--onefile --windowed --uac-admin`，启动请求管理员权限 |
-| 测试 | smoke 172/172；regression 361/361；pytest 2/2 |
+| 测试 | smoke 172/172；regression 368/368；pytest 2/2 |
 | 数据存储 | 便携：`app_storage_dir()`（EXE 同级）；不可写才回退 `%LOCALAPPDATA%\DriveIconStudio` |
 | 构建 | `python build.py`（测试门禁 + 打包 + 产物验收） |
 | 代码管理 | 已初始化 Git；`.gitignore` 忽略构建、测试缓存和 exe |
@@ -95,11 +95,11 @@ D:\DriveIconStudio\
 │  │     ├─ theme.py                 394 行   深/浅主题、系统主题检测、QSS（含 CompactBtn/页脚）
 │  │     └─ widgets.py               407 行   DriveListWidget / DriveRowDelegate / PreviewBox / FlatComboBox
 │  ├─ smoke_test.py                  851 行   172 项无头验收
-│  ├─ regression_test.py            3032 行   361 项回归与第 12 步收官修复
+│  ├─ regression_test.py            3078 行   368 项回归与第 12 步收官修复
 │  ├─ make_icon.py                   163 行   生成 app.ico（非运行时）
 │  ├─ app.ico                                应用/EXE 图标，必须 add-data
 │  ├─ check.png                              QCheckBox 白色对勾，必须 add-data
-│  └─ version_info.txt                       Windows 版本资源，2.15.2
+│  └─ version_info.txt                       Windows 版本资源，2.15.3
 ├─ tests\
 │  └─ test_all.py                     40 行   pytest 适配层：子进程串联 smoke/regression
 ├─ pytest.ini                                testpaths=tests
@@ -157,7 +157,7 @@ pytest -q
 ```
 
 - `smoke_test.py`：172/172。
-- `regression_test.py`：361/361。
+- `regression_test.py`：368/368。
 - `pytest -q`：2/2；`tests/test_all.py` 用子进程分别运行上述两个脚本并断言退出码和 `0 failed`，因此两套脚本仍可独立运行。
 - `pytest` 不是运行时依赖；当前开发环境安装 pytest 9.2.0。
 - 测试只使用临时目录、假盘符和 stub；**不写真实 C:/F:/HKLM**。
@@ -176,7 +176,7 @@ python build.py
 3. 测试门禁：smoke、regression、pytest；任一失败立即中止。
 4. 执行 PyInstaller：
    `--noconfirm --onefile --windowed --name ST2DriveIcon --icon src/app.ico --uac-admin --version-file src/version_info.txt --paths src --add-data "src/app.ico;." --add-data "src/check.png;." --exclude-module tkinter --exclude-module PyQt5 --exclude-module PyQt6 src/main.py`
-5. 确认生成 EXE，校验版本资源 = 2.15.2，复制到项目根目录，输出大小和 SHA-256。
+5. 确认生成 EXE，校验版本资源 = 2.15.3，复制到项目根目录，输出大小和 SHA-256。
 6. 清理 `build/`、`dist/`、`.spec`、`.pytest_cache/`、`__pycache__/`。
 
 `python build.py --skip-tests` 跳过测试门禁，仅用于已单独验证过的发布。
@@ -533,7 +533,7 @@ write_drive(entry, base_pil, style, ...)
 | 文件 | 结果 | 说明 |
 |---|---|---|
 | `src/smoke_test.py` | **172 / 172** | 主路径、Alpha、7 层 ICO、autorun、预览、交互、阴影、主题 |
-| `src/regression_test.py` | **361 / 361** | 回归 + 架构重构 + 第 12 步跨盘工程/多屏/预设/高分屏 |
+| `src/regression_test.py` | **368 / 368** | 回归 + 架构重构 + 第 12 步跨盘工程/多屏/预设/高分屏 |
 | `tests/test_all.py` + pytest | **2 / 2** | 子进程串联两套脚本并断言 0 failed |
 
 ### 11.2 第 4/5/6/7/8/9 步新增重点
@@ -586,7 +586,7 @@ write_drive(entry, base_pil, style, ...)
 第 8 步真机打磨重点：
 
 - **紧凑预设按钮**：`CompactBtn` QSS（`padding: 5px 10px; min-width: 44px`），保存/删除不截断。
-- **标题去作者 + 头部版本号**：窗口标题 `APP_NAME vX`；header 卡片新增 `#Title` 字体的 `v2.15.2` 标签；页脚作者保留。
+- **标题去作者 + 头部版本号**：窗口标题 `APP_NAME vX`；header 卡片新增 `#Title` 字体的 `v2.15.3` 标签；页脚作者保留。
 - **两行提示栏**：显式 `\n`，1200×720 下每行实测宽度 < 可用宽度，无第三行。
 - **`Alt+滚轮` 真机修复**：Windows Qt 把 Alt+垂直滚轮折成水平角增量（x=±120, y=0），`wheelEvent` 现在回退 `angleDelta().x()` 与 `pixelDelta()`。
 - **主题化弹窗**：`dialogs.py` 提供 `StyledMessageDialog` / `StyledInputDialog`；检测到 `QMessageBox.*` / `QInputDialog.getText` 被打桩时自动走测试桩，真机走主题化 UI。
@@ -667,9 +667,9 @@ v2.15.2 本地盘图标不显示修复（重要）：
 
 ### 12.1 版本声明
 
-- `src/driveicon/constants.py __version__ = "2.15.2"`
-- `src/version_info.txt`：`filevers=(2, 15, 2, 0)`、`prodvers=(2, 15, 2, 0)`、`FileVersion/ProductVersion = 2.15.2`
-- README / 窗口标题同步 2.15.2。
+- `src/driveicon/constants.py __version__ = "2.15.3"`
+- `src/version_info.txt`：`filevers=(2, 15, 3, 0)`、`prodvers=(2, 15, 3, 0)`、`FileVersion/ProductVersion = 2.15.3`
+- README / 窗口标题同步 2.15.3。
 - 不擅自升版本，避免破坏既有版本断言。
 
 ### 12.2 发布流水线
@@ -688,9 +688,9 @@ v2.15.2 本地盘图标不显示修复（重要）：
 
 ```text
 ST2DriveIcon.exe
-55,181,771 B
-2.15.2
-SHA-256 700278B8E5C4DBB933D4FA57B469F0972B2433FD9611011B4DF74C3830C1A8E0
+55,183,441 B
+2.15.3
+SHA-256 0EFD95662244A7EE380EF3F823FFD46666529DAA4BC88E70ED85E2B7A94A7B36
 ```
 
 ### 12.3 源码哈希
@@ -796,6 +796,10 @@ pytest.ini                          6A96BA0E2D5A8296FB90F474DA9D2F0173D3E41EBA18
 - 当前架构重点已从“能不能用”转为“安全边界、事务、异步生命周期和测试可重复性”。
 - 新增功能前先确认：是否触碰系统/PE/只读盘？是否破坏每盘独立图片语义？是否绕过 `IconWriter` 事务？是否在 worker 里碰 UI/QPixmap？
 - 不要以 README/BUG_REPORT 的旧行号或旧测试数修改代码；以当前 `src/**`、`pytest`/两套测试和 `build.py` 为准。
+
+
+
+
 
 
 

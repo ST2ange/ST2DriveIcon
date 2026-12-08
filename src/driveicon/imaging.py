@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """PIL 图像管线、形状/描边/阴影、七层 ICO 与纯函数渲染。"""
 import math
+import os
 from io import BytesIO
 from typing import List, Optional, Tuple
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
-from .qt_compat import QImage, QPixmap
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+from .qt_compat import QImage, QImageReader, QPixmap
 from .constants import *
 from .models import NormalizedCrop, RenderStyle
 
@@ -47,6 +48,49 @@ def pil_to_qimage(img: Image.Image) -> QImage:
     qimg = QImage(data, img.width, img.height, img.width * 4,
                   QImage.Format.Format_RGBA8888)
     return qimg.copy()
+
+
+def _pil_to_qimage_transposed(img: Image.Image) -> QImage:
+    try:
+        img = ImageOps.exif_transpose(img)
+    except Exception:
+        pass
+    if img.mode != "RGBA":
+        img = img.convert("RGBA")
+    return pil_to_qimage(img)
+
+
+def load_image_qimage(path: str) -> QImage:
+    """读取任意受支持的图片文件为 QImage。
+
+    ICO 交给 PIL 解析，才能拿到 256×256 的最大层（Qt 只返回 16×16 首帧）；
+    其他格式先走 Qt（带 EXIF 方向），失败时用 PIL 兜底（打包后即便缺
+    Qt 的 WebP 插件也能导入）。
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".ico":
+        with Image.open(path) as im:
+            best = im.ico.sizes() if hasattr(im, "ico") else {im.size}
+            im.size = max(best, key=lambda s: s[0] * s[1])
+            im.load()
+            return _pil_to_qimage_transposed(im)
+
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)
+    img = reader.read()
+    if not img.isNull():
+        return img
+
+    with Image.open(path) as im:
+        im.load()
+        return _pil_to_qimage_transposed(im)
+
+
+def load_image_bytes_qimage(data: bytes) -> QImage:
+    """从剪贴板等内存数据解码；PIL 能处理的格式都支持。"""
+    with Image.open(BytesIO(data)) as im:
+        im.load()
+        return _pil_to_qimage_transposed(im)
 
 
 def compose_frame(base: Image.Image, frame_w: int, frame_h: int, scale_ref: int,

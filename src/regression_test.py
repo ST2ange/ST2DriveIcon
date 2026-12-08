@@ -2780,6 +2780,52 @@ def main():
         QApplication.clipboard().clear()
         app.processEvents()
 
+        # ---------- 图片格式：ICO / WebP / GIF 必须可导入 ----------
+        fmt_root = os.path.join(tmp, "fmt_import") + os.sep
+        os.makedirs(fmt_root, exist_ok=True)
+        ico_path = os.path.join(fmt_root, "multi.ico")
+        make_pil((210, 60, 120, 255)).save(
+            ico_path, format="ICO", sizes=[(16, 16), (32, 32), (48, 48), (256, 256)]
+        )
+        check("ICO 已列入支持格式", ".ico" in M.SUPPORTED_IMAGE_EXT)
+        check("WebP 已列入支持格式", ".webp" in M.SUPPORTED_IMAGE_EXT)
+        ico_img = M.load_image_qimage(ico_path)
+        check("ICO 导入取最大层而非 16px 首帧",
+              ico_img.width() == 256 and ico_img.height() == 256,
+              f"-> {ico_img.width()}x{ico_img.height()}")
+        webp_path = os.path.join(fmt_root, "pic.webp")
+        Image.new("RGBA", (150, 110), (40, 200, 90, 255)).save(
+            webp_path, format="WEBP"
+        )
+        webp_img = M.load_image_qimage(webp_path)
+        check("WebP 导入尺寸正确",
+              webp_img.width() == 150 and webp_img.height() == 110,
+              f"-> {webp_img.width()}x{webp_img.height()}")
+        gif_path = os.path.join(fmt_root, "pic.gif")
+        Image.new("RGB", (64, 48), (30, 60, 200)).save(
+            gif_path, format="GIF"
+        )
+        gif_img = M.load_image_qimage(gif_path)
+        check("GIF 导入尺寸正确", gif_img.width() == 64, f"-> {gif_img.width()}")
+
+        fmt_win = M.MainWindow()
+        fmt_win.show()
+        app.processEvents()
+        fmt_win._load_image(ico_path)
+        app.processEvents()
+        check("主窗口可直接导入 ICO",
+              fmt_win.cropper.has_image()
+              and fmt_win.cropper._image.width() == 256,
+              f"-> {fmt_win.cropper._image.width() if fmt_win.cropper.has_image() else None}")
+        fmt_win._load_image(webp_path)
+        app.processEvents()
+        check("主窗口可直接导入 WebP",
+              fmt_win.cropper.has_image()
+              and fmt_win.cropper._image.width() == 150)
+        fmt_win.close()
+        fmt_win.deleteLater()
+        app.processEvents()
+
         # 预设「当前已微调」联动
         tweak_win = M.MainWindow()
         tweak_win.show()

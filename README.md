@@ -3,7 +3,7 @@
 **给自己的硬盘和 U 盘换个好看的图标。选张图，拖一拖，点一下就好了。**
 
 [![下载最新版](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%E6%9C%80%E6%96%B0%E7%89%88-%E7%82%B9%E8%BF%99%E9%87%8C-2ea44f?style=for-the-badge)](https://github.com/ST2ange/ST2DriveIcon/releases/latest)
-[![Version](https://img.shields.io/badge/version-2.15.2-4c8dff.svg)](#更新日志)
+[![Version](https://img.shields.io/badge/version-2.15.3-4c8dff.svg)](#更新日志)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0a7cd6.svg)](#系统要求)
 [![License](https://img.shields.io/badge/MIT-%E5%85%8D%E8%B4%B9%E5%BC%80%E6%BA%90-green.svg)](LICENSE)
 
@@ -128,7 +128,7 @@ C 盘、PE 启动盘这类重要的盘，软件会用红色 / 橙色标签标出
 不会。没有安装程序，不写注册表里的用户配置，所有数据都在 exe 旁边。
 
 **支持哪些图片格式？**
-PNG、JPG、WEBP、BMP 都可以。透明背景的 PNG 也能用，做成圆角或圆形时边缘会处理干净。
+PNG、JPG、WEBP、BMP、GIF、TIFF，还有现成的 `.ico` 文件都可以。透明背景的 PNG 也能用，做成圆角或圆形时边缘会处理干净。ICO 会自动取里面最大的那一层，不会用模糊的 16×16 小图。
 
 ---
 
@@ -141,6 +141,12 @@ Windows 10 或 Windows 11（64 位）。
 ---
 
 ## 更新日志
+
+### v2.15.3
+
+- **现在能导入 ICO 了**，而且会自动取里面最大的那一层（256×256），不会用模糊的 16×16 小图。
+- **WebP / GIF / TIFF 也一并支持**，导入、拖进来、`Ctrl+V` 粘贴都可以。
+- 之前 WebP 在部分电脑上导入失败，现在加了兜底解码，不再依赖系统自带的图片插件。
 
 ### v2.15.2
 
@@ -243,3 +249,5 @@ src/
 ## 免责声明
 
 这个工具只改磁盘图标的显示设置，不碰磁盘里的数据、不格式化、不动引导记录。重要数据还是建议自己备份好再用。
+
+
