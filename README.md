@@ -73,6 +73,7 @@ C 盘、PE 启动盘这类重要的盘，软件会用红色 / 橙色标签标出
 | | |
 |---|---|
 | ![主界面](docs/screenshots/main.png)<br>**主界面**：左边是你的盘，中间是预览，右边是各种效果 | ![编辑页面](docs/screenshots/editor.png)<br>**编辑**：拖框圈出想要的部分，右边实时看效果 |
+| ![深色主题](docs/screenshots/dark.png)<br>**深色主题**：晚上用不刺眼，跟随系统或手动切换 | ![多选批量](docs/screenshots/multi_select.png)<br>**多选批量**：Ctrl / Shift 选中多个盘，一次搞定 |
 
 ---
 
