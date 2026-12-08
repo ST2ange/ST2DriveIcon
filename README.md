@@ -97,14 +97,25 @@ DriveIconStudio_projects/serial_<卷序列号>/
 
 ## 界面预览
 
-> 截图待补充 v2.15.2 干净主界面。仓库中的 `review_screenshots/` 为历史版本开发验收图，不代表当前 UI，README 不引用旧版本截图。
+### 主界面
 
-建议的截图方式：
+左侧磁盘卡片显示缩略图、卷标、类型与状态胶囊、空间占用条；中间是裁剪画布；右侧是预设与风格参数。
 
-```bash
-python src\main.py
-# 使用假数据或干净桌面，避免包含个人路径、文件或隐私信息后截图
-```
+![主界面](docs/screenshots/main.png)
+
+### 编辑页面
+
+拖动裁剪框定位，`Alt + 滚轮` 缩放，右侧实时调整形状、描边与阴影。
+
+![编辑页面](docs/screenshots/editor.png)
+
+### 实际效果
+
+应用后资源管理器中的磁盘图标（上方为「此电脑」视图）。
+
+![实际效果](docs/screenshots/effects.png)
+
+> `review_screenshots/` 为历史版本的开发验收图，仅作存档，不代表当前 UI。
 
 ---
 
